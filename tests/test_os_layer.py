@@ -135,3 +135,17 @@ def test_traceroute_argv_rejects_unknown_probe_and_bad_port() -> None:
         _traceroute_argv("1.1.1.1", 20, 2.0, "gre")
     with pytest.raises(CommandError, match="TCP 端口"):
         _traceroute_argv("1.1.1.1", 20, 2.0, "tcp", 0)
+
+
+def test_data_dir_env_override(monkeypatch, tmp_path) -> None:
+    """NETOPS_DATA_DIR 重定向数据目录：测试 / 沙箱与真实用户数据隔离。"""
+    from netops.platform_.os_layer import DATA_DIR_ENV, data_dir
+
+    target = tmp_path / "netops-data"
+    monkeypatch.setenv(DATA_DIR_ENV, str(target))
+    assert data_dir() == target
+    # 空值与纯空白都视为未设置，回落到平台默认目录
+    monkeypatch.setenv(DATA_DIR_ENV, "   ")
+    default = data_dir()
+    assert default != target
+    assert "NetOpsToolkit" in str(default)

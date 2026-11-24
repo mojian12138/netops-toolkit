@@ -16,8 +16,8 @@ def db(tmp_path) -> Database:
 
 def test_fresh_database_applies_all_migrations(db: Database) -> None:
     db.connect()
-    assert db.current_version() == 2
-    assert db.applied_versions() == [1, 2]
+    assert db.current_version() == 3
+    assert db.applied_versions() == [1, 2, 3]
 
 
 def test_migrate_is_idempotent(tmp_path) -> None:
@@ -28,7 +28,7 @@ def test_migrate_is_idempotent(tmp_path) -> None:
     first.close()
     second = Database(path)
     assert second.migrate() == []
-    assert second.current_version() == 2
+    assert second.current_version() == 3
     second.close()
 
 

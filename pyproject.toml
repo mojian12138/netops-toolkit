@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "netops-toolkit"
-version = "0.1.0"
+version = "0.3.0"
 description = "跨平台网络工程师工具箱与网络监控告警平台"
 requires-python = ">=3.11"
 dependencies = [

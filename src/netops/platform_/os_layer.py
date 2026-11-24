@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 APP_NAME = "NetOpsToolkit"
+#: 覆盖用户数据目录的环境变量（测试 / 沙箱 / 多实例用）。
+DATA_DIR_ENV = "NETOPS_DATA_DIR"
 
 PY_VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
 
@@ -39,6 +42,7 @@ DEFAULT_TRACEROUTE_TCP_PORT = 443
 
 __all__ = [
     "APP_NAME",
+    "DATA_DIR_ENV",
     "PY_VERSION",
     "PING_BIN",
     "TRACEROUTE_BIN",
@@ -88,7 +92,14 @@ def platform_label() -> str:
 
 
 def data_dir() -> Path:
-    """用户数据目录（不自动创建，由使用方决定）。"""
+    """用户数据目录（不自动创建，由使用方决定）。
+
+    测试 / 沙箱 / 多实例场景可用环境变量 ``NETOPS_DATA_DIR`` 整体重定向，
+    让应用与真实用户数据完全隔离。平台分支仍然只出现在本函数。
+    """
+    override = os.environ.get(DATA_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
     if is_macos():
         return Path.home() / "Library" / "Application Support" / APP_NAME
     if is_windows():

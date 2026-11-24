@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-11-05 · 当前阶段：**I 阶段优化完成，下一步阶段 J（H3C 维保查询）**
+> 最后更新：2026-11-24 · 当前阶段：**阶段 K（监控告警闭环）完成，P1 全量落地；下一步 P4 打磨与跨平台**
 
 ---
 
@@ -216,6 +216,26 @@ src/netops/
 
 > 若官方接口需要登录/验证码，J1 先交付「接口适配层 + 明确不可用提示」，不伪造数据。
 
+### 阶段 K：监控告警闭环（P1 核心）
+
+依赖：A3、A4、A5、P0 外壳。
+
+| 步骤 | 内容 | 验收 |
+|---|---|---|
+| K1 | `core/config.py`：YAML + JSON Schema 校验、渠道 / 策略 / 维护窗口 | ✅ 2026-11-24：加载即校验（拼错字段立刻报错）、密钥字段只允许 `keyring:` 引用、维护窗口与免打扰时段解析、渠道增删改纯函数；单测 35 项 |
+| K2 | `core/monitor_db.py` + 迁移 `003_monitor.sql`：目标 / 状态 / 明细 / 事件 / 队列 / 日志 | ✅ 2026-11-24：7 张表 + `schema_version` 迁移、目标 CRUD 与状态快照、队列认领（条件 UPDATE 防双抢）、失败退避、死信；单测 35 项 |
+| K3 | `core/state_machine.py`：阈值跃迁、抖动合并、时钟回拨 | ✅ 2026-11-24：纯函数（时间由调用方注入）、SUSPECT 中间态、flap 窗口合并为「链路抖动」、挂钟回拨不产生假跃迁；单测 23 项 |
+| K4 | `probes/icmp.py` + `probes/tcp.py`：ICMP / TCP 探测 | ✅ 2026-11-24：ICMP 走 `/sbin/ping`（`asyncio.to_thread` 不阻塞事件循环）、TCP 用 `asyncio.open_connection` + `wait_for`，异常分类中文提示；单测 31 项 |
+| K5 | `notifiers/pushplus.py`：PushPlus 推送 | ✅ 2026-11-24：`httpx.AsyncClient` 异步发送、token 只从钥匙串取、429/5xx 可重试 / 4xx 不可重试、`MockTransport` 单测；单测 26 项 |
+| K6 | `core/alert_router.py`：策略路由 + 抑制四件套 | ✅ 2026-11-24：维护窗口 / 依赖抑制（顺 `depends_on` 找最坏上游）/ 分组聚合 / 全局限流（超限降级延迟而非丢弃），纯逻辑可测；单测 37 项 |
+| K7 | `core/scheduler.py` + `netops/`：调度引擎与独立进程 | ✅ 2026-11-24：探测 → 状态机 → 路由 → 持久化队列 → 投递的完整闭环、休眠唤醒补偿（挂钟与单调钟偏差检测）、配置热加载、通知指数退避与死信；引擎单测 29 项 + CLI 单测 5 项 |
+| K8 | `ui/pages/` 四页 + 托盘：总览 / 目标 / 渠道 / 队列 | ✅ 2026-11-24：指标卡 + 状态着色 + 事件追溯；目标 CRUD + 依赖勾选 + 后台测试探测；渠道 Token 入钥匙串 + 测试消息；队列重发 / 丢弃 / 清理；托盘常驻入口；页面单测 26 项 + 托盘单测 6 项 |
+| K9 | launchd 自启 + 配置样例 + 文档 | ✅ 2026-11-24：`packaging/macos/install-netmon-launchd.sh` 一键注册 / 卸载、`config/config.example.yaml` 与 Schema 同步、`NETOPS_DATA_DIR` 支持隔离数据目录 |
+
+> P1 验收口径：引擎侧「断线 → DOWN → 入队 → 投递 → 恢复 RECOVERY」已用假渠道全链路覆盖；
+> **真机 PushPlus 送达**需要用户自备 token，在「告警推送渠道」页填入 Token 后
+> 点「发送测试消息」即可验证（首次建议先在维护窗口外做一次单目标演练）。
+
 ---
 
 ## 4. 每步完成后的回写格式
@@ -233,6 +253,14 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-11-24 · 阶段 K 完成（P1 监控告警闭环）
+
+- 变更：新增 `core/config.py`、`core/monitor_db.py`、`core/state_machine.py`、`core/alert_router.py`、`core/scheduler.py`、`core/migrations/003_monitor.sql`、`probes/{icmp,tcp}.py`、`notifiers/pushplus.py`、`netmon/__main__.py`、`utils/logging_setup.py`、`ui/pages/{dashboard,targets,channels,queue}_page.py`、`ui/tray.py`、`packaging/macos/install-netmon-launchd.sh`；四个监控插件接上真实页面；`os_layer` 增加 `NETOPS_DATA_DIR` 覆盖；主窗口状态栏轮询引擎心跳
+- 内容：引擎独立进程（`python -m netops.netmon`，无 PyQt 依赖），探测 → 状态机（失败/恢复阈值 + 抖动合并）→ 告警路由（维护窗口 / 依赖抑制 / 分组聚合 / 全局限流）→ 持久化队列（指数退避 + 死信）→ 推送渠道（PushPlus，token 只存钥匙串）；UI 四页只读同一份 WAL SQLite，零 IPC
+- 验证：`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **789 passed** ✅（新增 254 项：config 35 / monitor_db 35 / state_machine 23 / probes 31 / notifiers 26 / alert_router 37 / scheduler 29 / netmon CLI 5 / 监控四页 26 / 托盘 6 / os_layer 1）；真机 `python -m netops.netmon --once` 实测 `/sbin/ping 127.0.0.1` → 0.1ms → 状态 UP、明细与事件落库
+- 遗留：PushPlus 真机送达需用户 token（页面填 Token → 「发送测试消息」验证）；维护窗口与策略暂以 YAML 编辑（页面只读展示）；可用率报表 / 告警瀑布图留到 P4
+- 下一步：P4 打包与跨平台（PyInstaller onedir、Windows `os_layer` 适配、报表看板）
 
 ### 2026-11-06 · J1 + J2 完成（H3C 维保查询）
 

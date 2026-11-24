@@ -47,24 +47,31 @@ class MonitorDashboardTool(PlaceholderTool):
     group = NavGroup.MONITOR[1]
     order = 401
     icon = icons.DASHBOARD
-    stage = Stage("P1")
+    stage = Stage("P1", "已实现")
     subtitle = "所有监控目标的一屏总览：在线率、当前故障、今日告警瀑布，以及引擎运行状态。"
     features = [
-        "顶部指标卡：目标总数、在线、DOWN、抖动中、引擎状态",
-        "故障列表按持续时间倒序排列，点开可看最近 30 次探测结果",
-        "24 小时告警瀑布图，一眼看出故障集中时段",
-        "引擎与 UI 分进程运行，总览页只读 SQLite，零 IPC 成本",
+        "顶部指标卡：目标总数、正常、故障、可疑、队列待发、引擎状态",
+        "目标状态表带状态着色（正常 / 可疑 / 故障 / 抖动），延迟与最近检查时间一目了然",
+        "最近 20 条状态跃迁与抑制记录，标明每次告警为什么被压掉",
+        "引擎与 UI 分进程运行，总览页只读 SQLite，零 IPC 成本；每 10 秒自动刷新",
     ]
     roadmap = [
-        "P1 先出最小闭环：目标列表 + 状态色，图表后补",
-        "UI 只读 WAL 模式 SQLite，避免与 netmon 进程抢写锁",
+        "故障列表按持续时间倒序排列，点开可看最近 30 次探测结果",
+        "24 小时告警瀑布图，一眼看出故障集中时段",
+        "导出当日可用率报表（CSV / Markdown）",
     ]
     spec = [
-        ("指标", "目标数 / 在线 / 故障 / 抖动 / 平均 RTT"),
-        ("目标列表", "名称、地址、状态、延迟、最近变更时间"),
-        ("故障详情", "最近探测结果时间线 + 状态跃迁记录"),
-        ("快照", "导出当日可用率报表（CSV / Markdown）"),
+        ("指标", "目标数 / 正常 / 故障 / 可疑 / 待发 / 引擎状态"),
+        ("目标列表", "名称、地址、探测类型、状态、延迟、最近检查、分组"),
+        ("事件", "时间、目标、跃迁、级别、抑制原因"),
+        ("刷新", "手动刷新 + 10 秒自动刷新（页面隐藏时暂停）"),
     ]
+
+    @classmethod
+    def create_widget(cls, ctx):
+        from netops.ui.pages.dashboard_page import DashboardPage
+
+        return DashboardPage(db=ctx.db)
 
 
 @register_tool()
@@ -74,27 +81,31 @@ class MonitorTargetsTool(PlaceholderTool):
     group = NavGroup.MONITOR[1]
     order = 402
     icon = icons.ALERT
-    stage = Stage("P1")
+    stage = Stage("P1", "已实现")
     subtitle = "增删改查监控目标：ICMP / TCP 探测、探测周期、防抖阈值与依赖关系可视化配置。"
     features = [
-        "目标支持 ICMP 与 TCP 端口两种探测方式，参数表单由 config_schema 自动生成",
-        "每个目标可单独设置探测周期、失败阈值、恢复阈值",
+        "目标支持 ICMP 与 TCP 端口两种探测方式，端口、周期、阈值逐项配置",
+        "每个目标可单独设置探测周期、失败阈值、恢复阈值、分组与标签",
         "依赖抑制：核心设备故障时自动抑制其下游接入设备的告警",
-        "维护窗口：变更期一键静默，告警不推送但照常记录",
+        "「测试探测」按当前表单地址跑一次真实探测，后台线程执行不卡界面",
     ]
     roadmap = [
         "Probe.config_schema 驱动表单生成，新增探测类型不改 UI 代码",
         "依赖关系用有向图校验，防止出现循环依赖",
+        "CSV 导入 / 导出，快速迁移现网设备清单",
     ]
     spec = [
-        ("列表", "分组树展示，支持按标签、状态筛选"),
-        ("表单", "名称、地址、类型、周期、阈值、标签、备注"),
-        ("依赖", "选择上游设备，画布展示抑制链路"),
-        ("批量", "CSV 导入 / 导出，快速迁移现网设备清单"),
+        ("列表", "名称、地址、类型、端口、周期、阈值、状态、启用、备注"),
+        ("表单", "名称、地址、类型、端口、分组、标签、周期、阈值、依赖、备注"),
+        ("依赖", "勾选上游设备，上游故障时下游告警自动并入"),
+        ("操作", "新增 / 保存修改 / 删除 / 启用停用 / 测试探测"),
     ]
-    preview_code = _RULES
-    preview_filename = "config.yaml"
-    preview_language = "YAML"
+
+    @classmethod
+    def create_widget(cls, ctx):
+        from netops.ui.pages.targets_page import TargetsPage
+
+        return TargetsPage(db=ctx.db)
 
 
 @register_tool()
@@ -104,27 +115,31 @@ class MonitorChannelsTool(PlaceholderTool):
     group = NavGroup.MONITOR[1]
     order = 403
     icon = icons.SEND
-    stage = Stage("P1")
+    stage = Stage("P1", "已实现")
     subtitle = "配置 PushPlus 等推送渠道，Token 存入 macOS Keychain，支持发送测试消息验证通路。"
     features = [
         "PushPlus 首选：微信 / 短信 / 邮件 / 钉钉 / 飞书一次配置多路送达",
         "Token 保存于系统钥匙串，配置文件里只留 keyring 引用",
-        "「发送测试消息」按钮即时验证渠道是否连通",
-        "渠道健康度记录：最近发送时间、失败次数、退避状态",
+        "「发送测试消息」按钮即时验证渠道是否连通（后台线程，不卡界面）",
+        "策略与维护窗口只读展示：严重级别 → 渠道路由、免打扰时段、割接窗口",
     ]
     roadmap = [
         "Notifier 契约 + 装饰器注册，后续加 Bark / 企业微信不改核心",
-        "httpx 异步发送，失败按指数退避进持久化队列",
+        "渠道健康度看板：最近发送时间、失败次数、退避状态",
+        "策略与维护窗口的可视化编辑（当前在 config.yaml 中编辑）",
     ]
     spec = [
-        ("渠道", "渠道卡片列表，含启用开关与健康状态"),
-        ("编辑", "Token、接收人、消息模板、超时与重试次数"),
-        ("策略", "严重级别 → 渠道路由与重提醒间隔"),
+        ("渠道", "渠道 id、类型、启用开关、Token 配置情况"),
+        ("编辑", "Token（入钥匙串）、消息模板、推送通道、超时与重试次数"),
+        ("策略", "严重级别 → 渠道路由、重提醒间隔、免打扰时段"),
         ("测试", "发送一条样例告警卡片，确认微信可收到"),
     ]
-    preview_code = _PUSHPLUS
-    preview_filename = "notify.yaml"
-    preview_language = "YAML"
+
+    @classmethod
+    def create_widget(cls, ctx):
+        from netops.ui.pages.channels_page import ChannelsPage
+
+        return ChannelsPage(db=ctx.db)
 
 
 @register_tool()
@@ -134,21 +149,28 @@ class MonitorQueueTool(PlaceholderTool):
     group = NavGroup.MONITOR[1]
     order = 404
     icon = icons.SEND
-    stage = Stage("P1")
+    stage = Stage("P1", "已实现")
     subtitle = "查看未送达的告警队列与历史通知日志，断网期间告警不丢，恢复后自动补发。"
     features = [
         "通知队列持久化到 SQLite，进程重启、网络中断都不丢告警",
-        "失败自动指数退避重试，队列里可看到下次重试时间",
-        "通知日志保留最近 90 天，可按渠道 / 严重级别 / 结果筛选",
-        "支持手动重发、单条丢弃，以及清空已成功记录",
+        "失败自动指数退避重试，队列里可看到下次重试时间与最近错误",
+        "通知日志保留最近 90 天，记录每次投递的结果与耗时",
+        "支持手动重发、单条丢弃、清空已发送记录与清理过期日志",
     ]
     roadmap = [
         "队列消费与探测调度解耦，独立协程每 5 秒扫一次到期项",
         "状态机：pending → sending → sent / failed(backoff)",
+        "按渠道 / 严重级别 / 结果筛选队列与日志",
     ]
     spec = [
         ("队列", "待发送项：时间、目标、严重级别、下次重试"),
-        ("日志", "历史记录：渠道、结果、错误摘要"),
+        ("日志", "历史记录：渠道、结果、错误摘要、耗时"),
         ("操作", "重发 / 丢弃 / 清空已成功记录"),
-        ("统计", "近 7 天发送成功率与平均延迟"),
+        ("统计", "待发送 / 死信 / 已发送 / 24h 事件数"),
     ]
+
+    @classmethod
+    def create_widget(cls, ctx):
+        from netops.ui.pages.queue_page import QueuePage
+
+        return QueuePage(db=ctx.db)

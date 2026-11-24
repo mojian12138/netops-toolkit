@@ -92,10 +92,13 @@ src/netops/
 
 ## 8. 当前阶段
 
-P0 可视化外壳已完成：三契约、19 个功能插件（注册表自动发现）、数据驱动导航、
-高保真占位页、浅色 QSS 主题、`tests/test_smoke.py`。
+P0 外壳、P1 监控闭环、P2 工具箱、P3 H3C 专属（AP 配置 / 脚本 / 维保查询）均已落地：
+三契约、20 个功能插件（注册表自动发现）、监控引擎独立进程 `netops.netmon`
+（ICMP/TCP 探测 + 状态机 + 告警路由 + 持久化队列 + PushPlus）、四个监控页面、
+系统托盘与 launchd 自启脚本。下一步是 P4：PyInstaller 打包、Windows `os_layer` 适配、
+可用率报表与告警瀑布图。
 
-P0 的硬性约束：
+P0/P1 的硬性约束：
 
 - 占位页只消费契约字段（title/subtitle/stage/features/roadmap/spec/preview_*）
 - 插件注册用 `@register_tool` 或 `@register_tool()`，由 `REGISTRY.discover("netops.tools")` 自动 import
@@ -103,5 +106,8 @@ P0 的硬性约束：
 - QSS 里等宽字体用 `@MONO_FONT@` 占位，由 `ui/theme.py` 运行期替换成本机存在的字体，
   否则 Qt 会打印 "missing font family" 警告，冒烟测试会因此失败
 - 冒烟测试在 offscreen 后端跑，任何 Qt 警告都会让 `test_main_window_loads_all_pages_without_qt_warnings` 失败
+- 测试数据目录由 `tests/conftest.py` 里的 `NETOPS_DATA_DIR` 重定向到临时目录，
+  测试**不得**碰真实用户数据（`~/Library/Application Support/NetOpsToolkit`）
 
-下一步是 P1 监控最小闭环；P2 之后的业务工具不要在未要求时实现，只保留契约占位。
+新增功能仍按「新增模块 + 装饰器注册」来做：`Probe` 放 `probes/`、`Notifier` 放
+`notifiers/`、工具页放 `tools/` + `ui/pages/`。P4 之后的业务工具不要在未要求时实现。

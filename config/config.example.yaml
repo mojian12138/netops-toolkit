@@ -1,16 +1,32 @@
+# NetOps Toolkit 配置样例
+# 复制到数据目录（macOS: ~/Library/Application Support/NetOpsToolkit/config.yaml）
+# 或用环境变量 NETOPS_CONFIG 指定路径；也可以用 NETOPS_DATA_DIR 重定向整个数据目录。
+
 app:
   data_dir: ./data
   log_level: INFO
+  log_max_bytes: 2000000
+  log_backup_count: 5
 
 monitor:
-  default_interval_s: 30
-  max_concurrency: 50
-  fail_threshold: 3
-  recover_threshold: 2
-  repeat_interval_min: 30
-  flap_window_s: 60
+  default_interval_s: 30       # 新目标的默认探测周期
+  max_concurrency: 50          # 并发探测上限
+  fail_threshold: 3            # 连续 N 次失败才判 DOWN
+  recover_threshold: 2         # 连续 N 次成功才判恢复
+  repeat_interval_min: 30      # 持续故障的重提醒间隔
+  flap_window_s: 60            # 抖动窗口：窗口内反复 DOWN 合并为「链路抖动」
+  probe_timeout_s: 5.0         # 单次探测超时
+  result_retention_days: 7     # 探测明细保留天数（定期裁剪）
+  notify_scan_interval_s: 5    # 通知队列扫描间隔
+  retry_base_s: 30             # 发送失败的退避基数（指数：30s, 60s, 120s…）
+  retry_max_s: 1800            # 退避上限
+  rate_limit_per_min: 30       # 全局限流：每分钟最多投递的通知数
+  group_window_s: 15           # 分组聚合窗口：同渠道同策略的通知合并
+  quiet_hours: []              # 全局免打扰（只压 warning/info）："23:00-07:00"
+  wake_settle_s: 5             # 休眠唤醒后的等待时间，随后立即补一轮探测
+  worker_batch: 64             # 每轮最多投递的队列条数
 
-  min_interval_by_probe:      # 防止把设备打高
+  min_interval_by_probe:       # 按探测类型的周期下限，防止把设备打高
     icmp: 5
     tcp: 10
     http: 30
@@ -22,9 +38,9 @@ notify_channels:
     channel_id: pushplus
     enabled: false
     config:
-      token_ref: "keyring:netops/pushplus"   # 只存引用，不存明文
-      channel: wechat
-      template: html
+      token_ref: "keyring:netops/pushplus_main"   # 只存引用，不存明文
+      channel: wechat          # wechat / webhook / cp / mail / sms
+      template: html           # html / txt / json / markdown
       timeout_s: 10
       max_retries: 5
 
@@ -41,4 +57,4 @@ notify_policies:
       - { severity: critical, channels: [pushplus_main], repeat_min: 60 }
     quiet_hours: ["23:00-07:00"]
 
-maintenance_windows: []
+maintenance_windows: []        # 例：{ name: 割接, start: "2026-11-25 22:00", end: "2026-11-26 02:00", targets: [CORE-SW-01] }

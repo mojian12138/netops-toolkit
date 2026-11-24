@@ -47,6 +47,10 @@ PREVIEW_WITH_CODE = {
 
 # 已落地真实页面的工具；随着实现推进逐项加入。
 IMPLEMENTED_TOOL_IDS: set[str] = {
+    "monitor.dashboard",
+    "monitor.targets",
+    "monitor.channels",
+    "monitor.queue",
     "calc.ip",
     "calc.mask",
     "calc.base",

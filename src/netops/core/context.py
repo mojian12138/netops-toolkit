@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
 
 __all__ = ["AppContext", "APP_VERSION", "DB_FILENAME", "create_context"]
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 
 DB_FILENAME = "netops.sqlite3"
 

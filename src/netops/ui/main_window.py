@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
@@ -22,6 +22,7 @@ from netops.core.context import AppContext, create_context
 from netops.platform_.os_layer import PY_VERSION, platform_label
 from netops.ui.icons import SEARCH, app_icon, make_icon
 from netops.ui.sidebar import Sidebar
+from netops.ui.tray import MonitorTray, build_tray
 
 if TYPE_CHECKING:  # pragma: no cover
     from netops.core.contracts import ToolPlugin
@@ -85,6 +86,17 @@ class MainWindow(QMainWindow):
         for tool_id in self._plugins:
             self._ensure_page(tool_id)
 
+        # 监控引擎心跳：netmon 是独立进程，UI 只读 SQLite 里的心跳元数据。
+        # 30s 轮询足够（心跳 90s 内算存活）；无数据库时保持「未启动」。
+        self._engine_timer = QTimer(self)
+        self._engine_timer.setInterval(30_000)
+        self._engine_timer.timeout.connect(self.refresh_engine_status)
+        self._engine_timer.start()
+        self.refresh_engine_status()
+
+        # 系统托盘：窗口关掉后仍能从托盘唤回；无托盘环境自动退化为空图标。
+        self.tray: MonitorTray = build_tray(self)
+
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.header.focus_search)
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self.header.focus_search)
 
@@ -131,6 +143,14 @@ class MainWindow(QMainWindow):
     def _on_tool_selected(self, tool_id: str) -> None:
         self.show_tool(tool_id)
 
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt 接口
+        """关闭窗口：停定时器、回收托盘图标。"""
+        self._engine_timer.stop()
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            tray.shutdown()
+        super().closeEvent(event)
+
     # -- 状态栏 -------------------------------------------------------------
     def _build_status_bar(self) -> None:
         bar = QStatusBar()
@@ -153,6 +173,31 @@ class MainWindow(QMainWindow):
         bar.addPermanentWidget(self.status_phase)
         bar.addPermanentWidget(_separator())
         bar.addPermanentWidget(self.status_platform)
+
+    def refresh_engine_status(self) -> None:
+        """按 SQLite 心跳刷新状态栏的引擎指示（netmon 进程独立运行）。"""
+        if self.ctx.db is None:
+            return
+        from netops.core.monitor_db import MonitorStore
+        from netops.core.scheduler import engine_status
+
+        try:
+            status = engine_status(MonitorStore(self.ctx.db))
+        except Exception:  # noqa: BLE001 - 状态栏展示失败不影响主窗口
+            return
+        if status.get("running"):
+            self.status_engine.setText("● 监控引擎运行中")
+            self.status_engine.setObjectName("StatusDotUp")
+            engine_text = "运行中"
+        else:
+            self.status_engine.setText("● 监控引擎未启动")
+            self.status_engine.setObjectName("StatusDotIdle")
+            engine_text = "未运行"
+        self.status_engine.style().unpolish(self.status_engine)
+        self.status_engine.style().polish(self.status_engine)
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            tray.update_engine_status(engine_text)
 
 
 class _PageHeader(QFrame):
