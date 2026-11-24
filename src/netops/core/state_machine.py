@@ -62,7 +62,7 @@ STATE_LABELS: dict[str, str] = {
     STATE_SUSPECT: "可疑",
     STATE_DOWN: "故障",
     STATE_RECOVERING: "恢复中",
-    STATE_FLAPPING: "链路抖动",
+    STATE_FLAPPING: "网络波动",
     STATE_UNKNOWN: "未探测",
 }
 

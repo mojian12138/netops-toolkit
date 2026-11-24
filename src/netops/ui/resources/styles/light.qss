@@ -717,6 +717,40 @@ QTableView#ResultTable QHeaderView::section {
     padding: 6px 8px;
 }
 
+/* 列表控件（如监控目标的依赖候选）：与输入框同一套浅色外观。 */
+QListWidget#ToolInput {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    color: #0f172a;
+    font-size: 13px;
+    padding: 4px;
+}
+
+QListWidget#ToolInput::item {
+    padding: 4px 6px;
+    border-radius: 4px;
+    color: #0f172a;
+}
+
+QListWidget#ToolInput::item:selected {
+    background-color: #e6f4f2;
+    color: #0f172a;
+}
+
+QListWidget#ToolInput::indicator {
+    width: 15px;
+    height: 15px;
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+}
+
+QListWidget#ToolInput::indicator:checked {
+    background-color: #0f766e;
+    border-color: #0f766e;
+}
+
 #InlineError {
     background-color: #fef2f2;
     border: 1px solid #fee2e2;

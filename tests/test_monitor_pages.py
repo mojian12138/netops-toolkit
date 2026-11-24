@@ -225,11 +225,86 @@ def test_targets_page_lists_targets(app, store) -> None:
     try:
         rows = page.table_rows()
         assert len(rows) == 2
+        # 列：名称 / 地址 / 状态 / 波动 / 周期 / 类型 / 端口 / 最近检查
         acc = next(row for row in rows if row[0] == "B-ACC")
-        assert acc[2] == "TCP 端口"
-        assert acc[3] == "443"
+        assert acc[1] == "10.0.0.2:443"
+        assert acc[2] == "故障"
         assert acc[4] == "60"
-        assert acc[6] == "故障"
+        assert acc[5] == "TCP 端口"
+        assert acc[6] == "443"
+        core = next(row for row in rows if row[0] == "A-CORE")
+        assert core[2] == "正常"
+        assert core[3] == "—"
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_quick_add_ip(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.quick_input.setText("192.168.1.1")
+        assert page.quick_add() is True
+        target = store.target_by_name("192.168.1.1")
+        assert target is not None
+        assert target.probe_type == "icmp"
+        assert target.params == {}
+        assert target.interval_s == 30
+        assert page.quick_input.text() == ""
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_quick_add_host_port_uses_tcp(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.quick_input.setText("gw.example.com:8443")
+        assert page.quick_add() is True
+        target = store.target_by_name("gw.example.com:8443")
+        assert target is not None
+        assert target.probe_type == "tcp"
+        assert target.params == {"port": 8443}
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_quick_add_url_strips_scheme_and_path(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.quick_input.setText("https://www.example.com/status")
+        assert page.quick_add() is True
+        assert store.target_by_name("www.example.com") is not None
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_quick_add_duplicate_shows_error(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.quick_input.setText("A-CORE")
+        assert page.quick_add() is False
+        assert "已存在" in page.error_text()
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_quick_add_empty_shows_error(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.quick_input.setText("   ")
+        assert page.quick_add() is False
+        assert "输入" in page.error_text()
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_edit_selected_expands_advanced(app, store) -> None:
+    page = TargetsPage(db=store.database)
+    try:
+        page.refresh()
+        page.table.selectRow(0)
+        assert page.edit_selected() is True
+        assert page.advanced.toggle_button.isChecked()
+        assert "保存修改" in page.status_label.text()
     finally:
         page.shutdown()
 
@@ -274,6 +349,27 @@ def test_targets_page_duplicate_name_shows_error(app, store) -> None:
         page.address_input.setText("10.0.0.9")
         assert page.add_target() is False
         assert "已存在" in page.error_text()
+    finally:
+        page.shutdown()
+
+
+def test_targets_page_flap_column_shows_count(app, store) -> None:
+    from netops.core.monitor_db import TargetState
+
+    store.save_state(
+        TargetState(
+            target_id=store.target_by_name("B-ACC").id,  # type: ignore[union-attr]
+            state="FLAPPING",
+            since=WALL - 30,
+            flap_count=3,
+        )
+    )
+    page = TargetsPage(db=store.database)
+    try:
+        page.refresh()
+        acc = next(row for row in page.table_rows() if row[0] == "B-ACC")
+        assert acc[2] == "网络波动"
+        assert acc[3] == "3 次"
     finally:
         page.shutdown()
 

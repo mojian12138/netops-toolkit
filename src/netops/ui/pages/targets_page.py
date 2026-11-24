@@ -1,18 +1,23 @@
 """监控目标管理页面（monitor.targets）。
 
-左侧表单新增 / 修改目标，右侧表格展示全部目标；点击表格行回填表单。
-数据读写走 ``MonitorStore``（SQLite 快查询，主线程直接调用），「测试探测」是
-唯一的网络动作，走 ``TaskRunner`` 在后台线程执行，UI 永不阻塞。
+使用思路是「三步以内开始监控」：
 
-目标删除后 netmon 引擎会在下一轮（≤10s）自动停止探测该目标——UI 与引擎之间
-只靠同一份数据库通信，没有 IPC。
+1. 顶部输入一个 IP 或网址（支持 ``host:端口`` 自动识别 TCP 探测）→ 点「添加监控」；
+2. 列表里看状态与网络波动（60 秒内反复掉线自动合并为「抖动中」）；
+3. 需要改周期 / 阈值 / 依赖时，展开「高级设置」。
+
+数据读写走 ``MonitorStore``（SQLite 快查询，主线程直接调用）；「测试探测」是
+唯一的网络动作，走 ``TaskRunner`` 在后台线程执行，UI 永不阻塞。
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -29,7 +34,7 @@ from PyQt6.QtWidgets import (
 )
 
 from netops.core.monitor_db import MonitorStore, MonitorStoreError, MonitorTarget
-from netops.core.state_machine import state_label
+from netops.core.state_machine import state_color, state_label
 from netops.ui.async_bridge import TaskRunner
 from netops.ui.widgets.common import Notice
 from netops.ui.widgets.forms import (
@@ -41,12 +46,13 @@ from netops.ui.widgets.forms import (
     make_line_edit,
     result_card,
 )
+from netops.ui.widgets.sections import CollapsibleSection
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查用
     from netops.core.contracts import ProbeResult
     from netops.core.db import Database
 
-__all__ = ["PROBE_TYPES", "TargetsPage"]
+__all__ = ["PROBE_TYPES", "TargetsPage", "parse_quick_target"]
 
 #: 探测类型下拉项（与 ``probes`` 注册表的 type_id 对应）。
 PROBE_TYPES: tuple[tuple[str, str], ...] = (
@@ -55,8 +61,32 @@ PROBE_TYPES: tuple[tuple[str, str], ...] = (
 )
 
 _PROBE_LABELS = dict(PROBE_TYPES)
-_COLUMNS = ["名称", "地址", "类型", "端口", "周期 s", "失败/恢复", "状态", "启用", "备注"]
+_COLUMNS = ["名称", "地址", "状态", "波动", "周期 s", "类型", "端口", "最近检查"]
 _DASH = "—"
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def parse_quick_target(text: str) -> tuple[str, str, dict[str, int]]:
+    """把用户输入解析成 ``(地址, 探测类型, params)``。
+
+    支持：``192.168.1.1``、``www.example.com``、``example.com:8443``、
+    ``https://example.com/path``（自动去掉协议与路径，只留主机）。
+    带端口 → TCP 探测；否则 ICMP。
+    """
+    value = _URL_SCHEME.sub("", text.strip())
+    value = value.split("/", 1)[0].strip()
+    if not value:
+        return "", "icmp", {}
+    host, sep, port = value.rpartition(":")
+    if sep and host and port.isdigit() and 1 <= int(port) <= 65535:
+        return host, "tcp", {"port": int(port)}
+    return value, "icmp", {}
+
+
+def _fmt_ts(ts: float | None) -> str:
+    if not ts:
+        return _DASH
+    return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M")
 
 
 class _ProbeBridge(QObject):
@@ -67,12 +97,12 @@ class _ProbeBridge(QObject):
 
 
 class TargetsPage(ToolPage):
-    """监控目标管理页：表单 + 目标列表。"""
+    """监控目标管理页：快速添加 + 简化列表 + 高级设置。"""
 
     def __init__(self, db: Database | None = None, *, parent: QWidget | None = None) -> None:
         super().__init__(
             title="监控目标管理",
-            subtitle="增删改查监控目标：探测类型、周期、失败/恢复阈值与依赖抑制关系。",
+            subtitle="输入 IP 或网址即可开始监控；60 秒内反复掉线会自动标记为「网络波动」。",
             parent=parent,
         )
         self._db = db
@@ -92,41 +122,144 @@ class TargetsPage(ToolPage):
         self.error = InlineError()
         self.body.addWidget(self.error)
 
-        self._build_form_card()
-        self._build_table_card()
+        self._build_quick_card()
+        self._build_list_card()
+        self._build_advanced_section()
         self.refresh()
 
-    # -- 界面搭建 -----------------------------------------------------------
-    def _build_form_card(self) -> None:
+    # -- 快速添加 -----------------------------------------------------------
+    def _build_quick_card(self) -> None:
         card = result_card(
-            "目标配置",
-            "TCP 目标需填写端口；依赖目标用于「上游故障抑制」——上游掉线时下游告警自动并入上游",
+            "快速添加监控",
+            "默认每 30 秒探测一次；连续 3 次失败判定故障，反复掉线判定为网络波动",
         )
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.quick_input = make_line_edit("输入 IP 或网址，如 192.168.1.1、www.example.com、gw:443")
+        self.quick_input.returnPressed.connect(self.quick_add)
+        row.addWidget(self.quick_input, 1)
+        self.quick_button = PrimaryButton("添加监控")
+        self.quick_button.clicked.connect(self.quick_add)
+        row.addWidget(self.quick_button)
+        card.body.addLayout(row)
+
+        hint = Notice(
+            "带端口号（如 gw:443）会自动改用 TCP 探测；要改周期、阈值或加依赖，展开下方「高级设置」。",
+            muted=True,
+        )
+        card.body.addWidget(hint)
+        self.add_card(card)
+
+    def quick_add(self) -> bool:
+        """按默认参数添加一个监控目标；地址即名称。"""
+        if self._store is None:
+            return False
+        address, probe_type, params = parse_quick_target(self.quick_input.text())
+        if not address:
+            self.error.show_error("请先输入要监控的 IP 或网址。")
+            return False
+        name = f"{address}:{params['port']}" if probe_type == "tcp" else address
+        try:
+            target = self._store.add_target(
+                name=name,
+                address=address,
+                probe_type=probe_type,
+                params=params,
+                interval_s=30,
+                fail_threshold=3,
+                recover_threshold=2,
+                enabled=True,
+            )
+        except MonitorStoreError as exc:
+            self.error.show_error(str(exc))
+            return False
+        self.error.clear_error()
+        self.quick_input.clear()
+        self.refresh()
+        self.select_target(target.name)
+        self.status_label.setText(f"已添加 {target.endpoint}，引擎将在几秒内开始探测。")
+        return True
+
+    # -- 简化列表 -----------------------------------------------------------
+    def _build_list_card(self) -> None:
+        card = result_card(
+            "监控列表", "点击任意一行可查看 / 编辑；「波动」是 60 秒窗口内的掉线次数"
+        )
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        self.toggle_button = PrimaryButton("暂停 / 恢复")
+        self.toggle_button.clicked.connect(self.toggle_target)
+        self.delete_button = SecondaryButton("删除")
+        self.delete_button.clicked.connect(self.delete_target)
+        self.edit_button = SecondaryButton("编辑（高级）")
+        self.edit_button.clicked.connect(self.edit_selected)
+        self.test_button = SecondaryButton("测试探测")
+        self.test_button.clicked.connect(self.test_probe)
+        for button in (self.toggle_button, self.delete_button, self.edit_button, self.test_button):
+            toolbar.addWidget(button)
+        toolbar.addStretch(1)
+        card.body.addLayout(toolbar)
+
+        self.table = QTableWidget(0, len(_COLUMNS))
+        self.table.setObjectName("ResultTable")
+        self.table.setHorizontalHeaderLabels(_COLUMNS)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        for column in range(len(_COLUMNS) - 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(len(_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        card.body.addWidget(self.table)
+
+        self.status_label = QLabel("—")
+        self.status_label.setObjectName("FieldHint")
+        self.status_label.setWordWrap(True)
+        card.body.addWidget(self.status_label)
+        self.add_card(card)
+
+    # -- 高级设置 -----------------------------------------------------------
+    def _build_advanced_section(self) -> None:
+        self.advanced = CollapsibleSection("高级设置（周期 / 阈值 / 依赖 / 分组）", expanded=False)
+        container = QWidget()
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        form_card = result_card("目标配置")
         self.name_input = make_line_edit("例如 CORE-SW-01")
         self.address_input = make_line_edit("例如 10.0.0.1 或 core.example.com")
         self.probe_combo = QComboBox()
+        self.probe_combo.setObjectName("ToolInput")
         for type_id, text in PROBE_TYPES:
             self.probe_combo.addItem(text, type_id)
         self.probe_combo.currentIndexChanged.connect(self._sync_probe_fields)
         self.port_spin = QSpinBox()
+        self.port_spin.setObjectName("ToolInput")
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(443)
         self.group_input = make_line_edit("例如 核心层")
         self.tags_input = make_line_edit("例如 core,机房A（逗号分隔）")
         self.interval_spin = QSpinBox()
+        self.interval_spin.setObjectName("ToolInput")
         self.interval_spin.setRange(5, 86400)
         self.interval_spin.setValue(30)
         self.fail_spin = QSpinBox()
+        self.fail_spin.setObjectName("ToolInput")
         self.fail_spin.setRange(1, 20)
         self.fail_spin.setValue(3)
         self.recover_spin = QSpinBox()
+        self.recover_spin.setObjectName("ToolInput")
         self.recover_spin.setRange(1, 20)
         self.recover_spin.setValue(2)
         self.depends_list = QListWidget()
+        self.depends_list.setObjectName("ToolInput")
         self.depends_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         self.depends_list.setMinimumHeight(90)
         self.remark_input = make_line_edit("可选，例如 机房 A 核心交换机")
         self.enabled_check = QCheckBox("启用监控")
+        self.enabled_check.setObjectName("ToolCheck")
         self.enabled_check.setChecked(True)
 
         for label_text, widget in (
@@ -142,14 +275,8 @@ class TargetsPage(ToolPage):
             ("依赖目标", self.depends_list),
             ("备注", self.remark_input),
         ):
-            card.body.addWidget(FieldRow(label_text, widget))
-
-        card.body.addWidget(self.enabled_check)
-
-        self.status_label = QLabel("—")
-        self.status_label.setObjectName("FieldHint")
-        self.status_label.setWordWrap(True)
-        card.body.addWidget(self.status_label)
+            form_card.body.addWidget(FieldRow(label_text, widget))
+        form_card.body.addWidget(self.enabled_check)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
@@ -157,44 +284,17 @@ class TargetsPage(ToolPage):
         self.add_button.clicked.connect(self.add_target)
         self.save_button = SecondaryButton("保存修改")
         self.save_button.clicked.connect(self.save_target)
-        self.delete_button = SecondaryButton("删除")
-        self.delete_button.clicked.connect(self.delete_target)
-        self.toggle_button = SecondaryButton("停用")
-        self.toggle_button.clicked.connect(self.toggle_target)
         self.clear_button = SecondaryButton("清空表单")
         self.clear_button.clicked.connect(self.clear_form)
-        self.test_button = SecondaryButton("测试探测")
-        self.test_button.clicked.connect(self.test_probe)
-        for button in (
-            self.add_button,
-            self.save_button,
-            self.delete_button,
-            self.toggle_button,
-            self.clear_button,
-            self.test_button,
-        ):
+        for button in (self.add_button, self.save_button, self.clear_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
-        card.body.addLayout(buttons)
-        self.add_card(card)
+        form_card.body.addLayout(buttons)
         self._sync_probe_fields()
 
-    def _build_table_card(self) -> None:
-        card = result_card("目标列表", "点击任意一行可把该目标载入左侧表单进行修改")
-        self.table = QTableWidget(0, len(_COLUMNS))
-        self.table.setObjectName("ResultTable")
-        self.table.setHorizontalHeaderLabels(_COLUMNS)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().setVisible(False)
-        header = self.table.horizontalHeader()
-        for column in range(len(_COLUMNS) - 1):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(len(_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
-        card.body.addWidget(self.table)
-        self.add_card(card)
+        layout.addWidget(form_card, 1)
+        self.advanced.add_widget(container)
+        self.body.addWidget(self.advanced)
 
     # -- 数据 ---------------------------------------------------------------
     def refresh(self) -> None:
@@ -213,21 +313,21 @@ class TargetsPage(ToolPage):
             state = states.get(target.id)
             state_key = state.state if state else "UNKNOWN"
             port = target.params.get("port")
+            flap = state.flap_count if state else 0
             cells = [
                 target.name,
-                target.address,
+                target.endpoint,
+                state_label(state_key),
+                f"{flap} 次" if flap else _DASH,
+                str(target.interval_s),
                 _PROBE_LABELS.get(target.probe_type, target.probe_type),
                 str(port) if port else _DASH,
-                str(target.interval_s),
-                f"{target.fail_threshold}/{target.recover_threshold}",
-                state_label(state_key),
-                "是" if target.enabled else "否",
-                target.remark or _DASH,
+                _fmt_ts(state.last_check_ts if state else None),
             ]
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                if column == 6:
-                    item.setData(Qt.ItemDataRole.UserRole, target.id)
+                if column == 2:
+                    item.setForeground(QColor(state_color(state_key)))
                 self.table.setItem(row, column, item)
         self._reload_depends_candidates()
 
@@ -239,7 +339,7 @@ class TargetsPage(ToolPage):
             if target.id == self._current_id:
                 continue
             item = QListWidgetItem(target.name)
-            item.setData(256, target.id)
+            item.setData(Qt.ItemDataRole.UserRole, target.id)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
                 Qt.CheckState.Checked if target.id in selected else Qt.CheckState.Unchecked
@@ -248,17 +348,18 @@ class TargetsPage(ToolPage):
 
     def _set_writable(self, writable: bool) -> None:
         for button in (
+            self.quick_button,
+            self.toggle_button,
+            self.delete_button,
+            self.test_button,
             self.add_button,
             self.save_button,
-            self.delete_button,
-            self.toggle_button,
-            self.test_button,
         ):
             button.setEnabled(writable)
 
     # -- 表单 <-> 数据 ------------------------------------------------------
     def form_values(self) -> dict[str, object]:
-        """当前表单内容（测试与保存逻辑共用）。"""
+        """当前高级表单内容（测试与保存逻辑共用）。"""
         probe_type = str(self.probe_combo.currentData() or "icmp")
         params: dict[str, object] = {}
         if probe_type == "tcp":
@@ -279,7 +380,7 @@ class TargetsPage(ToolPage):
         }
 
     def set_form_values(self, values: dict[str, object]) -> None:
-        """把目标数据回填到表单。"""
+        """把目标数据回填到高级表单。"""
         self.name_input.setText(str(values.get("name", "")))
         self.address_input.setText(str(values.get("address", "")))
         probe_type = str(values.get("probe_type", "icmp"))
@@ -311,7 +412,7 @@ class TargetsPage(ToolPage):
         return result
 
     def select_target(self, name: str) -> bool:
-        """按名称选中目标并回填表单。"""
+        """按名称选中目标并回填高级表单。"""
         for row, target in enumerate(self._targets):
             if target.name == name:
                 self.table.selectRow(row)
@@ -336,7 +437,7 @@ class TargetsPage(ToolPage):
         return False
 
     def clear_form(self) -> None:
-        """清空表单，回到「新增」状态。"""
+        """清空高级表单，回到「新增」状态。"""
         self._current_id = None
         self.name_input.clear()
         self.address_input.clear()
@@ -355,17 +456,18 @@ class TargetsPage(ToolPage):
 
     # -- 操作 ---------------------------------------------------------------
     def add_target(self) -> bool:
-        """新增目标。返回是否成功（失败原因见错误条）。"""
+        """按高级表单新增目标。返回是否成功（失败原因见错误条）。"""
         if self._store is None:
             return False
         values = self.form_values()
         try:
-            self._store.add_target(**values)  # type: ignore[arg-type]
+            target = self._store.add_target(**values)  # type: ignore[arg-type]
         except MonitorStoreError as exc:
             self.error.show_error(str(exc))
             return False
         self.error.clear_error()
         self.refresh()
+        self.select_target(target.name)
         return True
 
     def save_target(self) -> bool:
@@ -401,7 +503,7 @@ class TargetsPage(ToolPage):
         return True
 
     def toggle_target(self) -> bool:
-        """启用 / 停用当前选中目标。"""
+        """暂停 / 恢复当前选中目标。"""
         if self._store is None:
             return False
         if self._current_id is None:
@@ -417,14 +519,24 @@ class TargetsPage(ToolPage):
         self.select_target(target.name)
         return True
 
+    def edit_selected(self) -> bool:
+        """展开高级设置并载入选中目标。"""
+        if self._current_id is None:
+            self.error.show_error("请先在列表中选择要编辑的目标。")
+            return False
+        if not self.advanced.toggle_button.isChecked():
+            self.advanced.toggle_button.click()
+        self.status_label.setText("已在下方高级设置中载入所选目标，改完点「保存修改」。")
+        return True
+
     def test_probe(self) -> None:
-        """用当前表单的地址跑一次探测（后台线程，UI 不阻塞）。"""
+        """对当前选中目标跑一次探测（后台线程，UI 不阻塞）。"""
         if self._store is None:
             return
         values = self.form_values()
         address = str(values["address"])
         if not address:
-            self.error.show_error("请先填写目标地址。")
+            self.error.show_error("请先选择或填写目标地址。")
             return
         probe_type = str(values["probe_type"])
         params = dict(values["params"])  # type: ignore[arg-type]
@@ -508,7 +620,7 @@ class TargetsPage(ToolPage):
 
     # -- 对外接口 -----------------------------------------------------------
     def table_rows(self) -> list[list[str]]:
-        """目标表全部行文本（测试断言用）。"""
+        """监控列表全部行文本（测试断言用）。"""
         return [
             [
                 self.table.item(row, column).text() if self.table.item(row, column) else ""

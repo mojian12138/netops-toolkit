@@ -122,6 +122,7 @@ class QueuePage(ToolPage):
         toolbar.setSpacing(8)
         toolbar.addWidget(QLabel("状态"))
         self.filter_combo = QComboBox()
+        self.filter_combo.setObjectName("ToolInput")
         for text, value in QUEUE_FILTERS:
             self.filter_combo.addItem(text, value)
         self.filter_combo.currentIndexChanged.connect(self.refresh)

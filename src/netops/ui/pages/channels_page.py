@@ -141,20 +141,26 @@ class ChannelsPage(ToolPage):
 
         self.id_input = make_line_edit("例如 pushplus_main")
         self.type_combo = QComboBox()
+        self.type_combo.setObjectName("ToolInput")
         for type_id, text in CHANNEL_TYPES:
             self.type_combo.addItem(text, type_id)
         self.enabled_check = QCheckBox("启用该渠道")
+        self.enabled_check.setObjectName("ToolCheck")
         self.enabled_check.setChecked(True)
         self.token_input = QLineEdit()
+        self.token_input.setObjectName("ToolInput")
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.token_input.setPlaceholderText("留空表示不修改已保存的 Token")
         self.template_combo = QComboBox()
+        self.template_combo.setObjectName("ToolInput")
         for template in _TEMPLATES:
             self.template_combo.addItem(template, template)
         self.push_combo = QComboBox()
+        self.push_combo.setObjectName("ToolInput")
         for channel in _PUSH_CHANNELS:
             self.push_combo.addItem(channel, channel)
         self.timeout_spin = QComboBox()
+        self.timeout_spin.setObjectName("ToolInput")
         for seconds in (5, 10, 15, 30):
             self.timeout_spin.addItem(f"{seconds} 秒", seconds)
 
