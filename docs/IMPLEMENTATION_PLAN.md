@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-11-24 · 当前阶段：**阶段 K（监控告警闭环）完成，P1 全量落地；下一步 P4 打磨与跨平台**
+> 最后更新：2026-12-02 · 当前阶段：**阶段 L1（系统设置页）完成，20 个工具页全部落地；下一步 P4 打磨与跨平台**
 
 ---
 
@@ -253,6 +253,16 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-12-02 · 阶段 L1 完成（系统设置页，20 个工具页全部落地）
+
+- 变更：新增 `ui/pages/settings_page.py`（`SettingsPage`，约 620 行）、`tests/test_settings_page.py`（21 项）；`tools/settings.py` 从 `PlaceholderTool` 占位改为覆写 `create_widget`（`stage` → `P1 已实现`）；`light.qss` 新增 `#ToolSectionLabel`；`tests/test_smoke.py` 把 `sys.settings` 移入 `IMPLEMENTED_TOOL_IDS`（并从 `PREVIEW_WITH_CODE` 移除）
+- 内容：把 `core/config.py` 已支持的配置项全部暴露到界面——`app` 段（日志级别/单文件大小/保留份数/数据目录）、`monitor` 段 15 项标量（默认周期、并发、失败/恢复阈值、重提醒、抖动窗口、探测超时、明细保留、队列扫描、退避基数/上限、限流、聚合窗口、唤醒等待、单轮投递）、按探测类型的最小周期（icmp/tcp/http/snmp/h3c_ap）、全局免打扰时段（多行 `HH:MM-HH:MM`，支持注释行）；保存 / 重新加载 / 重置为默认值三个动作
+- 关键约定：`build_config()` 与 `parse_quiet_hours()` 为**纯函数**（不碰文件系统与 Qt），合并后必经 `validate_config_data()`（JSON Schema）+ 免打扰时段解析才写盘，非法值不落盘；旋钮取值范围直接对齐 schema 的 `minimum/maximum`；保存只改 `config.yaml`，由 `netmon` mtime 检测在约 10s 内热加载，界面明确告知「日志级别与数据目录需重启 GUI 生效」
+- 顺带修复：**QSS 旋钮箭头缺陷**（Qt6 中 `width:0/height:0` + 透明边框的三角形会被渲染成实心黑块，影响全部 `#ToolInput` 数字框，不止本页）→ 改为隐藏箭头 + hover 高亮；侧栏版本号 `v0.1.0 · P0` 改为读 `APP_VERSION`；状态栏阶段文案 `P0 · 可视化外壳` 更新为 `P3 已完成 · P4 进行中`
+- 验证：`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **817 passed** ✅（796 → 817，新增 21）；离屏渲染 1240×1000 截图人工核对（三张卡片 + 行动栏排版正常、数值与单位紧邻、无控件溢出）；端到端：界面保存 → `python -m netops.netmon --config <该文件> --status` 正常加载并打印配置路径
+- 遗留：告警策略（`notify_policies`）与维护窗口（`maintenance_windows`）仍只能手改 YAML（`channels_page` 只读展示）——这是下一项（阶段 L2）；数据目录/日志目录无「打开目录」快捷按钮；`probe_rollup` 表仍不存在，可用率报表待 P4
+- 下一步：阶段 L2 告警策略与维护窗口的界面化编辑（复用 `build_config` 的写法：纯函数合并 + schema 校验 + 写盘）
 
 ### 2026-11-24 · 阶段 K 完成（P1 监控告警闭环）
 

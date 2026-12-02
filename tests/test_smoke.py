@@ -42,7 +42,6 @@ PREVIEW_WITH_CODE = {
     "monitor.targets",
     "monitor.channels",
     "h3c.common",
-    "sys.settings",
 }
 
 # 已落地真实页面的工具；随着实现推进逐项加入。
@@ -65,6 +64,7 @@ IMPLEMENTED_TOOL_IDS: set[str] = {
     "h3c.ap",
     "h3c.scripts",
     "h3c.warranty",
+    "sys.settings",
 }
 
 

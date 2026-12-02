@@ -366,6 +366,14 @@ QToolButton#CollapseButton:hover {
     font-size: 11px;
 }
 
+/* 设置页的分组小标题：介于卡片标题与字段标签之间 */
+#ToolSectionLabel {
+    color: #334155;
+    font-size: 12px;
+    font-weight: 700;
+    padding-top: 6px;
+}
+
 QSplitter#ScriptSplitter {
     background-color: #f8fafc;
 }
@@ -525,32 +533,24 @@ QDoubleSpinBox#ToolInput::down-button {
     border-bottom-right-radius: 8px;
 }
 
+/* Qt6 里「零尺寸 + 透明边框」画三角形会被渲染成实心方块，
+   因此箭头改为透明、只保留浅色按钮条：可点区域仍在，视觉不再有黑块。 */
 QSpinBox#ToolInput::up-arrow,
-QDoubleSpinBox#ToolInput::up-arrow {
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-bottom: 5px solid #64748b;
-    width: 0;
-    height: 0;
-    background: transparent;
-}
-
+QDoubleSpinBox#ToolInput::up-arrow,
 QSpinBox#ToolInput::down-arrow,
 QDoubleSpinBox#ToolInput::down-arrow {
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #64748b;
-    width: 0;
-    height: 0;
+    image: none;
+    border: none;
     background: transparent;
+    width: 8px;
+    height: 8px;
 }
 
-QSpinBox#ToolInput::up-arrow:disabled,
-QSpinBox#ToolInput::down-arrow:disabled,
-QDoubleSpinBox#ToolInput::up-arrow:disabled,
-QDoubleSpinBox#ToolInput::down-arrow:disabled {
-    border-bottom-color: #cbd5e1;
-    border-top-color: #cbd5e1;
+QSpinBox#ToolInput::up-button:hover,
+QDoubleSpinBox#ToolInput::up-button:hover,
+QSpinBox#ToolInput::down-button:hover,
+QDoubleSpinBox#ToolInput::down-button:hover {
+    background-color: #e6f4f2;
 }
 
 QDoubleSpinBox#ToolInput {

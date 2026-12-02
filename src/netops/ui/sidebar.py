@@ -149,7 +149,9 @@ class Sidebar(QFrame):
         lay.setSpacing(8)
         dot = QLabel("●")
         dot.setObjectName("StatusDotUp")
-        ver = QLabel("v0.1.0 · P0")
+        from netops.core.context import APP_VERSION
+
+        ver = QLabel(f"v{APP_VERSION} · P3 已完成")
         ver.setObjectName("SidebarVersion")
         lay.addWidget(dot)
         lay.addWidget(ver, 1)
