@@ -50,9 +50,16 @@ __all__ = [
     "load_config",
     "minute_of_day",
     "parse_datetime",
+    "parse_list",
+    "parse_quiet_hours",
     "remove_channel",
+    "remove_policy",
+    "remove_window",
     "resolve_config_path",
     "save_config",
+    "upsert_channel",
+    "upsert_policy",
+    "upsert_window",
     "upsert_channel",
     "validate_config_data",
 ]
@@ -667,6 +674,91 @@ def remove_channel(config: AppConfig, channel_id: str) -> AppConfig:
     updated = replace(config, notify_channels=remaining)
     _check_policy_channels(updated.notify_policies, {item.id for item in remaining})
     return updated
+
+
+# -- 策略与维护窗口增删改（UI 用） -----------------------------------------------
+
+
+def upsert_policy(config: AppConfig, policy: NotifyPolicy) -> AppConfig:
+    """按 ``name`` 覆盖或追加告警策略，返回新配置对象。
+
+    三层校验：名称非空、至少一条路由（否则策略命中的目标永远收不到告警）、
+    路由引用的渠道必须存在；免打扰时段格式在此触发解析，错值立刻报错。
+    """
+    if not policy.name.strip():
+        raise ConfigError("策略名称不能为空")
+    if not policy.routes:
+        raise ConfigError(f"策略「{policy.name}」至少要为一条严重级别配置推送渠道")
+    known = {item.id for item in config.notify_channels}
+    for route in policy.routes:
+        for channel_id in route.channels:
+            if channel_id not in known:
+                raise ConfigError(
+                    f"策略「{policy.name}」的 {route.severity} 路由引用了不存在的渠道：{channel_id}"
+                )
+        if not 0 <= route.repeat_min <= 10080:
+            raise ConfigError(f"策略「{policy.name}」的重提醒间隔应在 0~10080 分钟之间")
+    _ = policy.quiet_windows  # 触发一次解析，格式错误立刻报错
+    items = [item for item in config.notify_policies if item.name != policy.name]
+    items.append(policy)
+    return replace(config, notify_policies=tuple(items))
+
+
+def remove_policy(config: AppConfig, name: str) -> AppConfig:
+    """按名称删除策略。"""
+    remaining = tuple(item for item in config.notify_policies if item.name != name)
+    if len(remaining) == len(config.notify_policies):
+        raise ConfigError(f"策略不存在：{name}")
+    return replace(config, notify_policies=remaining)
+
+
+def upsert_window(config: AppConfig, window: MaintenanceWindow) -> AppConfig:
+    """按 ``name`` 覆盖或追加维护窗口，返回新配置对象。"""
+    if not window.name.strip():
+        raise ConfigError("维护窗口名称不能为空")
+    if window.end < window.start:
+        raise ConfigError(f"维护窗口「{window.name}」结束时间早于开始时间")
+    items = [item for item in config.maintenance_windows if item.name != window.name]
+    items.append(window)
+    return replace(config, maintenance_windows=tuple(items))
+
+
+def remove_window(config: AppConfig, name: str) -> AppConfig:
+    """按名称删除维护窗口。"""
+    remaining = tuple(item for item in config.maintenance_windows if item.name != name)
+    if len(remaining) == len(config.maintenance_windows):
+        raise ConfigError(f"维护窗口不存在：{name}")
+    return replace(config, maintenance_windows=remaining)
+
+
+# -- 文本解析（UI 表单用） -------------------------------------------------------
+
+
+def parse_list(text: str) -> tuple[str, ...]:
+    """解析「逗号 / 空格 / 换行」分隔的标签列表，去重且保持顺序。"""
+    seen: list[str] = []
+    for raw in re.split(r"[,，;；\s]+", str(text)):
+        item = raw.strip()
+        if item and item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def parse_quiet_hours(text: str) -> tuple[str, ...]:
+    """解析免打扰时段多行文本，返回规范化后的字符串元组。
+
+    每行一条 ``HH:MM-HH:MM``；空行与 ``#`` 开头的注释行忽略。
+    格式非法时抛 :class:`ConfigError`，消息直接展示给用户。
+    """
+    entries: list[str] = []
+    for raw in str(text).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        QuietWindow.parse(line)  # 借它校验，Canonical 化沿用用户原文
+        if line not in entries:
+            entries.append(line)
+    return tuple(entries)
 
 
 def minute_of_day(moment: datetime | time) -> int:

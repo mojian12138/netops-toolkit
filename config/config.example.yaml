@@ -57,4 +57,10 @@ notify_policies:
       - { severity: critical, channels: [pushplus_main], repeat_min: 60 }
     quiet_hours: ["23:00-07:00"]
 
-maintenance_windows: []        # 例：{ name: 割接, start: "2026-11-25 22:00", end: "2026-11-26 02:00", targets: [CORE-SW-01] }
+maintenance_windows: []         # 例：取消下面注释即可启用；也可在「告警推送渠道」页里直接增删改
+  # - name: 核心交换机割接
+  #   start: "2026-11-25 22:00"
+  #   end: "2026-11-26 02:00"
+  #   targets: [CORE-SW-01]     # 留空表示全部目标
+  #   reason: 计划内割接
+  #   enabled: true

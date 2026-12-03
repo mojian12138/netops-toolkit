@@ -5,10 +5,11 @@
 1. **渠道列表**——已有推送渠道（id / 类型 / 启用 / token 配置情况）；
 2. **渠道编辑**——新增或修改 PushPlus 渠道。Token 明文只写进系统钥匙串
    （macOS Keychain），配置文件里只留 ``keyring:service/key`` 引用；
-3. **策略与维护窗口**——只读展示。策略与窗口在 ``config.yaml`` 里编辑，
-   保存后 netmon 引擎会自动热加载（≤10s），无需重启。
+3. **策略与维护窗口**——由 :class:`~netops.ui.pages.policy_page.PolicyEditor`
+   承载，可在界面里增删改；保存后 netmon 引擎自动热加载（≤10s），无需重启。
 
 「发送测试消息」是本页唯一的网络动作，走 ``TaskRunner`` 在后台线程执行。
+策略编辑器通过回调复用本页的配置读写，避免两份配置副本互相覆盖。
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from netops.core.config import (
 from netops.core.contracts import NotifyMessage
 from netops.core.secrets import KeyringSecrets, SecretError
 from netops.ui.async_bridge import TaskRunner
-from netops.ui.widgets.common import Notice
+from netops.ui.pages.policy_page import PolicyEditor
 from netops.ui.widgets.forms import (
     FieldRow,
     InlineError,
@@ -67,8 +68,6 @@ _CHANNEL_LABELS = dict(CHANNEL_TYPES)
 _TEMPLATES = ("html", "txt", "json", "markdown")
 _PUSH_CHANNELS = ("wechat", "webhook", "cp", "mail", "sms")
 _CHANNEL_COLUMNS = ["渠道 id", "类型", "启用", "Token 配置", "推送通道"]
-_POLICY_COLUMNS = ["策略", "匹配标签", "严重级别 → 渠道", "重提醒(分)", "免打扰"]
-_WINDOW_COLUMNS = ["窗口", "开始", "结束", "目标", "原因"]
 _DASH = "—"
 
 
@@ -123,7 +122,7 @@ class ChannelsPage(ToolPage):
     def _build_channel_card(self) -> None:
         card = result_card(
             "推送渠道",
-            "保存后 netmon 引擎下一轮自动生效；策略与维护窗口在 config.yaml 中编辑",
+            "保存后 netmon 引擎下一轮自动生效；下方可直接编辑策略与维护窗口",
         )
         self.channel_table = QTableWidget(0, len(_CHANNEL_COLUMNS))
         self.channel_table.setObjectName("ResultTable")
@@ -197,40 +196,41 @@ class ChannelsPage(ToolPage):
         self.add_card(card)
 
     def _build_policy_card(self) -> None:
-        card = result_card("告警策略", "按标签 / 分组匹配目标，决定告警发到哪些渠道")
-        self.policy_table = QTableWidget(0, len(_POLICY_COLUMNS))
-        self.policy_table.setObjectName("ResultTable")
-        self.policy_table.setHorizontalHeaderLabels(_POLICY_COLUMNS)
-        self.policy_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.policy_table.setAlternatingRowColors(True)
-        self.policy_table.verticalHeader().setVisible(False)
-        header = self.policy_table.horizontalHeader()
-        for column in range(len(_POLICY_COLUMNS) - 1):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(len(_POLICY_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
-        card.body.addWidget(self.policy_table)
-
-        self.window_table = QTableWidget(0, len(_WINDOW_COLUMNS))
-        self.window_table.setObjectName("ResultTable")
-        self.window_table.setHorizontalHeaderLabels(_WINDOW_COLUMNS)
-        self.window_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.window_table.setAlternatingRowColors(True)
-        self.window_table.verticalHeader().setVisible(False)
-        card.body.addWidget(self.window_table)
-
-        notice = Notice(
-            "策略与维护窗口直接在 config.yaml 中编辑；保存后 netmon 引擎会在下一轮自动热加载。",
-            muted=True,
+        card = result_card(
+            "告警策略与维护窗口", "按标签 / 分组匹配目标；维护窗口内的告警只记录不推送"
         )
-        card.body.addWidget(notice)
+        self.policy_editor = PolicyEditor(
+            load=lambda: self._config,
+            save=self._save_config,
+            notify=self._say,
+            parent=self,
+        )
+        card.body.addWidget(self.policy_editor)
         self.add_card(card)
+
+    def _save_config(self, updated: AppConfig) -> None:
+        """策略编辑器的写盘回调：与渠道保存共用同一入口，保证单一事实来源。
+
+        失败时**必须把异常抛给调用方**：写盘没成功却返回 True，界面会显示
+        「已保存」而配置根本没变，这是最难排查的一类 bug（静默丢错）。
+        """
+        save_config(updated, self._config_target_path())
+        self._config = updated
+
+    def _say(self, message: str) -> None:
+        """策略编辑器的提示回调：错误走红条，其余走状态栏文案。"""
+        if message.startswith(("策略", "维护")) and "已" in message:
+            self.status_label.setText(message)
+            self.error.clear_error()
+            return
+        self.error.show_error(message)
 
     # -- 数据 ---------------------------------------------------------------
     def refresh(self) -> None:
         """重新载入配置与渠道列表。"""
         self._config = self._load()
         self._fill_channel_table()
-        self._fill_policy_tables()
+        self.policy_editor.refresh()
 
     def _load(self) -> AppConfig:
         path = self._config_path
@@ -262,37 +262,6 @@ class ChannelsPage(ToolPage):
             ]
             for column, text in enumerate(cells):
                 self.channel_table.setItem(row, column, QTableWidgetItem(text))
-
-    def _fill_policy_tables(self) -> None:
-        policies = self._config.notify_policies
-        self.policy_table.setRowCount(len(policies))
-        for row, policy in enumerate(policies):
-            routes = " / ".join(
-                f"{route.severity}→{'+'.join(route.channels)}" for route in policy.routes
-            )
-            repeats = " / ".join(f"{route.severity}:{route.repeat_min}" for route in policy.routes)
-            cells = [
-                policy.name,
-                ",".join(policy.tags) or _DASH,
-                routes or _DASH,
-                repeats or _DASH,
-                ",".join(policy.quiet_hours) or _DASH,
-            ]
-            for column, text in enumerate(cells):
-                self.policy_table.setItem(row, column, QTableWidgetItem(text))
-
-        windows = self._config.maintenance_windows
-        self.window_table.setRowCount(len(windows))
-        for row, window in enumerate(windows):
-            cells = [
-                window.name,
-                window.start.strftime("%Y-%m-%d %H:%M"),
-                window.end.strftime("%Y-%m-%d %H:%M"),
-                ",".join(window.targets) or "全部",
-                window.reason or _DASH,
-            ]
-            for column, text in enumerate(cells):
-                self.window_table.setItem(row, column, QTableWidgetItem(text))
 
     # -- 表单 ---------------------------------------------------------------
     def form_values(self) -> dict[str, object]:
@@ -512,28 +481,12 @@ class ChannelsPage(ToolPage):
         ]
 
     def policy_rows(self) -> list[list[str]]:
-        """策略表全部行文本（测试断言用）。"""
-        return [
-            [
-                self.policy_table.item(row, column).text()
-                if self.policy_table.item(row, column)
-                else ""
-                for column in range(self.policy_table.columnCount())
-            ]
-            for row in range(self.policy_table.rowCount())
-        ]
+        """策略表全部行文本（测试断言用）——委托给策略编辑器。"""
+        return self.policy_editor.policy_rows()
 
     def window_rows(self) -> list[list[str]]:
-        """维护窗口表全部行文本（测试断言用）。"""
-        return [
-            [
-                self.window_table.item(row, column).text()
-                if self.window_table.item(row, column)
-                else ""
-                for column in range(self.window_table.columnCount())
-            ]
-            for row in range(self.window_table.rowCount())
-        ]
+        """维护窗口表全部行文本（测试断言用）——委托给策略编辑器。"""
+        return self.policy_editor.window_rows()
 
     def error_text(self) -> str:
         return self.error.text()

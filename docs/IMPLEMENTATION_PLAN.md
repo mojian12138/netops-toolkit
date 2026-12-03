@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-12-02 · 当前阶段：**阶段 L1（系统设置页）完成，20 个工具页全部落地；下一步 P4 打磨与跨平台**
+> 最后更新：2026-12-03 · 当前阶段：**阶段 L2（策略与维护窗口界面化）完成，配置层全部可界面编辑；下一步 P4 打磨与跨平台**
 
 ---
 
@@ -253,6 +253,18 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-12-03 · 阶段 L2 完成（告警策略与维护窗口界面化编辑）
+
+- 变更：`core/config.py` 新增 `upsert_policy` / `remove_policy` / `upsert_window` / `remove_window` / `parse_list` / `parse_quiet_hours`（与 `upsert_channel` 同族，全部纯函数）；`parse_quiet_hours` 从设置页上移到 core 成为唯一实现；新增 `ui/pages/policy_page.py`（`PolicyEditor`）、`tests/test_policy_page.py`（38 项）；`ui/pages/channels_page.py` 用编辑器替换原先两张只读表，`policy_rows()` / `window_rows()` 改为委托；`tools/monitor.py` MonitorChannelsTool 元数据更新；`config.example.yaml` 维护窗口段改为可读的注释样例
+- 内容：策略表单（名称 + 标签/分组/目标名三项匹配 + 四级路由表 + 免打扰文本）与维护窗口表单（名称 + 起止时间 + 目标 + 原因 + 启用）；编辑器不持有配置副本，读写全部通过构造时传入的 `load` / `save` / `notify` 回调走宿主页面，**避免渠道页与编辑器各留一份配置互相覆盖**
+- 修掉三个真 bug（均由截图 + 端到端验证抓出）：
+  1. **写盘失败被静默吞掉且界面谎报「已保存」**——`_save_config` 原先 `except: return`，`_commit` 仍返回 True。现已让宿主回调抛异常、由 `save_*` 统一转成用户可见错误并返回 False，并补回归测试
+  2. **路由表首列中文标签被当成 severity 写进配置**——`severity` 改为经 `Qt.ItemDataRole.UserRole` 传递英文枚举，中文只用于显示；否则 `save_config` 的 JSON Schema 校验必然失败
+  3. **零时长维护窗口可被保存**——`build_window` 新增起止相等的拒绝；编辑器默认给出「开始 +1 小时」的结束时间，用户一打开不会直接撞错误
+- 验证：`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **855 passed** ✅（817 → 855，新增 38）；离屏渲染截图人工核对（策略表/路由表四行/窗口表单排版正常，示例配置的两条策略被正确读出）；端到端：界面保存策略与窗口 → 落盘 YAML 含 `severity: critical` + `repeat_min: 15` 与 09:00→10:00 窗口 → `netmon --config --status` 正常加载
+- 遗漏：**维护窗口按目标范围匹配（`targets` 非空）只落盘，缺单测**（`covers_target` 属既有逻辑，未补专门用例）；`probe_rollup` 表仍不存在，可用率报表待 P4
+- 下一步：P4 打磨（PyInstaller 打包、Windows `os_layer` 适配）或可用率报表；另建议补 CI（仓库目前无 `.github/`，ruff + pytest + offscreen 冒烟全靠本地人肉）
 
 ### 2026-12-02 · 阶段 L1 完成（系统设置页，20 个工具页全部落地）
 

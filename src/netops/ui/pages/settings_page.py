@@ -40,10 +40,10 @@ from netops.core.config import (
     AppConfig,
     ConfigError,
     MonitorSettings,
-    QuietWindow,
     default_config,
     default_config_path,
     load_config,
+    parse_quiet_hours,
     save_config,
     validate_config_data,
 )
@@ -258,23 +258,6 @@ APP_FIELDS: tuple[_NumberField, ...] = (
         tip="保留多少个历史日志文件，超出后自动删除最旧的。",
     ),
 )
-
-
-def parse_quiet_hours(text: str) -> tuple[str, ...]:
-    """解析免打扰时段多行文本，返回规范化后的字符串元组。
-
-    每行一条 ``HH:MM-HH:MM``；空行与 ``#`` 开头的注释行忽略。
-    格式非法时抛 :class:`ConfigError`，消息直接展示给用户。
-    """
-    entries: list[str] = []
-    for raw in str(text).splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        QuietWindow.parse(line)  # 只借它校验， Canonical 化沿用用户原文
-        if line not in entries:
-            entries.append(line)
-    return tuple(entries)
 
 
 def _min_intervals(values: dict[str, int], base: MonitorSettings) -> dict[str, int]:
