@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-12-03 · 当前阶段：**阶段 L2（策略与维护窗口界面化）完成，配置层全部可界面编辑；下一步 P4 打磨与跨平台**
+> 最后更新：2026-12-03 · 当前阶段：**阶段 L3（CI 上线 + 打包修复）完成；下一步 P4 打磨与跨平台**
 
 ---
 
@@ -253,6 +253,16 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-12-03 · 阶段 L3 完成（CI 上线，并修掉一个打包即崩的历史遗留）
+
+- 变更：新增 `.github/workflows/ci.yml`（lint / test / wheel 三个 job）、`tests/test_packaging.py`（3 项）；`pyproject.toml` 删掉 `force-include`、补 `asyncio_default_fixture_loop_scope` 与 `filterwarnings`
+- **CI 一上线就立功**：`python -m build` 原本直接失败——`[tool.hatch.build.targets.wheel.force-include]` 把 `core/migrations` 重复塞进包，hatchling 抛 `ValueError: A second file is being added to the wheel archive at the same path`。**而 859 个单测全绿、GUI 正常**，这个坑只在真发版时才炸。已删除该冗余配置（`packages = ["src/netops"]` 本来就会收集全部非 pycache 文件），并实测 `python -m build --wheel` 成功，13 个资源文件（Jinja2 模板 ×4、QSS、迁移 SQL ×3、meta/schema JSON）全部入包
+- CI 设计要点：lint job 只装 ruff（不装 PyQt，快）；test job 装 Qt 系统依赖（`libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1`——缺 fontconfig 会让 `QFontDatabase` 刷字体警告，冒烟测试会因此失败）；冒烟步骤原样复用 CI 环境跑「加载全部 20 页」；wheel job **断言资源文件在包内**，防止有人再把 force-include 加回去
+- 平台适配已验证：`/sbin/ping` 真机用例带 `skipif`（Linux 自动跳过），keyring 测试全用内存后端，因此 Ubuntu runner 可跑全部 858 项
+- 验证：本机按 CI 逐条复现——`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **859 passed** ✅ / CI 冒烟脚本原样跑通输出 `OK: 20 pages loaded` ✅ / 真 `python -m build --wheel` 成功且资源齐全 ✅
+- 遗漏：CI 只在 Ubuntu 跑，未覆盖 macOS runner（成本 10 倍，且 `long` 任务里 `/sbin/ping` 语义无法在 Linux 复现）；PyInstaller 打包仍未做
+- 下一步：P4 打磨（PyInstaller `.spec`、Windows `os_layer` 适配）或可用率报表
 
 ### 2026-12-03 · 阶段 L2 完成（告警策略与维护窗口界面化编辑）
 
