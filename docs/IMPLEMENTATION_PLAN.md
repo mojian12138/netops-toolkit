@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-12-03 · 当前阶段：**阶段 L3（CI 上线 + 打包修复）完成；下一步 P4 打磨与跨平台**
+> 最后更新：2026-12-03 · 当前阶段：**阶段 L4（单文件打包）完成，dist/netops 30MB + dist/netmon 12MB 均可独立运行；下一步 P4 收尾**
 
 ---
 
@@ -253,6 +253,21 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-12-03 · 阶段 L4 完成（PyInstaller 单文件打包）
+
+- 变更：新增 `packaging/netops.spec`、`packaging/netmon.spec`、`packaging/build.sh`；`src/netops/app.py` 增加 SIGINT 干净退出处理
+- 产物：`dist/netops` 30 MB / `dist/netmon` 12 MB，均为 Mach-O x86_64 单文件
+- **体积控制**：spec 的 `excludes` 里排除 40 余个未用 Qt 模块（QtWebEngine/QtQml/Qt3D/QtMultimedia…）。PyQt6 全量 244 MB，排除后 GUI 产物 30 MB
+- **数据文件必须显式声明**：`DATAS` 列入 `resources/`（Jinja2 模板 ×4 + meta/schema JSON）、`ui/resources/`（QSS）、`core/migrations/`（3 个迁移 SQL）。已用 `CArchiveReader` 逐项验证 305 个归档条目中关键资源 3/3 就位
+- 踩到并修掉的三个坑：
+  1. **spec 路径解析错误**——PyInstaller 执行 spec 前会 chdir 到 workpath，`os.getcwd()` 拼出的路径全错，报 `script not found`。改为 `NETOPS_SPEC_ROOT` 环境变量 + `SPEC` 双候选，并 fail-fast
+  2. **macOS TCC 拦截 PyInstaller 缓存**——默认缓存落在 `~/Library/Application Support/pyinstaller`，本机 Python 无写入权限，报 `PermissionError`。`build.sh` 显式导出 `PYINSTALLER_CONFIG_DIR=/tmp/netops-pyi-cache`
+  3. **产物里跑的是旧代码**——第一次验收失败（Ctrl+C 仍打 traceback），原因是修复 `app.py` 后没重新打包。**教训：任何源码改动后必须重跑 build.sh 再验收**
+- 另一个真 bug：Ctrl+C 的 `KeyboardInterrupt` 是从 Qt 定时器回调里冒出的，包不住 `app.exec()` 的 try。改用 `signal.signal` 注册处理函数 + 200ms 空转定时器让 Python 获得信号投递机会，退出码 0、无 traceback
+- 验证：`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **859 passed** ✅；`dist/netops` 离屏启动 24s 无崩溃、自建数据目录并跑完 3 个迁移（11 张业务表齐全）、Ctrl+C 干净退出；`dist/netmon --status` / `--once` 正常（后者真机 `/sbin/ping` 探测一轮）；**把 `dist/netops` 拷到 `/tmp` 后仍正常运行**（证明不依赖项目目录）
+- 遗漏：未做 `.app` bundle 与 icns 图标（当前是裸可执行，无 Dock 图标）；未做代码签名与公证（分发他人会遇到 Gatekeeper 拦截）；未做 Windows 打包
+- 下一步：可选补 `.app` bundle + 图标；或转去做可用率报表（接 `probe_rollup`）
 
 ### 2026-12-03 · 阶段 L3 完成（CI 上线，并修掉一个打包即崩的历史遗留）
 
