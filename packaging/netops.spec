@@ -169,5 +169,26 @@ exe = EXE(
     target_arch=None,  # None = 本机架构（macOS Intel）
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,  # 后续用 icons.py 生成的 PNG 转 .icns 再填
+    icon=None,
+)
+
+#: macOS 上额外产出一个 ``NetOps Toolkit.app`` bundle：双击可入 Dock、
+#: 有独立图标，才能像正常 macOS 应用那样分发。裸可执行体积小但体验差
+#: （无 Dock 图标、Finder 里显示为 Unix 可执行文件），两者都会生成。
+app = BUNDLE(
+    exe,
+    name="NetOps Toolkit.app",
+    icon=os.path.join(PROJECT_ROOT, "packaging", "netops.icns"),
+    bundle_identifier="com.netops.toolkit",
+    info_plist={
+        # 高分屏必须：否则 Qt 界面在 Retina 上发虚。
+        "NSHighResolutionCapable": True,
+        # 关闭窗口时不终止应用（托盘常驻监控）——与托盘行为配套。
+        "NSSupportsAutomaticTermination": False,
+        "CFBundleShortVersionString": "0.3.0",
+        "CFBundleName": "NetOps Toolkit",
+        # 深色菜单栏/窗口适配（当前强制浅色，但声明支持避免系统怪异行为）。
+        "NSRequiresAquaSystemAppearance": False,
+        "NSPrincipalClass": "NSApplication",
+    },
 )

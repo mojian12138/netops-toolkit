@@ -29,11 +29,23 @@ export PYINSTALLER_CONFIG_DIR="$CACHE"
 export NETOPS_SPEC_ROOT="$ROOT"
 mkdir -p "$CACHE"
 
+# .app 的图标必须先生成：缺失时 PyInstaller 只会给一个无图标的 bundle，
+# 而这种失败在构建日志里毫无提示。
+ensure_icns() {
+    if [ ! -f "packaging/netops.icns" ]; then
+        echo "==> 生成 .icns 图标（packaging/make_icns.py）"
+        QT_QPA_PLATFORM=offscreen "$PY" packaging/make_icns.py || {
+            echo "错误：图标生成失败，取消打包"
+            exit 1
+        }
+    fi
+}
+
 echo "==> 清理旧产物"
 rm -rf build dist
 
 build_gui() {
-    echo "==> 打包 GUI（dist/netops）"
+    echo "==> 打包 GUI（dist/netops + dist/NetOps Toolkit.app）"
     "$PY" -m PyInstaller packaging/netops.spec \
         --distpath dist --workpath build --noconfirm --clean
 }
@@ -45,9 +57,9 @@ build_engine() {
 }
 
 case "$TARGET" in
-    gui)    build_gui ;;
+    gui)    ensure_icns; build_gui ;;
     engine) build_engine ;;
-    all)    build_gui; build_engine ;;
+    all)    ensure_icns; build_gui; build_engine ;;
     *)      echo "用法: $0 [gui|engine|all]"; exit 1 ;;
 esac
 
