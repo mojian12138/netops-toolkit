@@ -22,6 +22,10 @@ def app() -> QApplication:
 @pytest.fixture()
 def page(app) -> PingPage:
     widget = PingPage()
+    # 必须 show：未显示的 widget 没有真实视口高度，收起设置时表格高度不会变化。
+    widget.resize(1240, 900)
+    widget.show()
+    _settle(widget)
     yield widget
     widget.shutdown()
     widget.deleteLater()
@@ -302,3 +306,42 @@ def test_large_batch_keeps_table_virtualized_and_chart_free(page: PingPage) -> N
     assert len(page.summary_rows()) == 200
     assert page.detail_rows() == []
     assert page.findChildren(RttTrendChart) == []
+
+
+def _settle(page, rounds: int = 8) -> None:
+    """让 Qt 把布局与样式变更完全落地。"""
+    app = QApplication.instance()
+    if app is None:  # pragma: no cover - 测试环境总先建 QApplication
+        return
+    for _ in range(rounds):
+        app.processEvents()
+
+
+def test_settings_collapse_frees_table_height(page: PingPage) -> None:
+    """收起设置后目标表必须真的变高，而不是只隐藏控件。"""
+    compact = page.summary_table.height()
+    page.toggle_settings()
+    _settle(page, 12)
+    assert page.settings_collapsed() is True
+    assert page.collapse_button.text() == "展开设置"
+    assert page.summary_table.height() > compact
+    # 收起后操作按钮与错误条仍可用（错误条无错时本就隐藏，
+    # 这里验证它仍挂在不被折叠的父级上，出错时能照常显示）。
+    assert page.start_button.isVisible()
+    assert page.stop_button.isVisible()
+    assert page.error.isHidden() is False or page.error.parent() is not page.settings_body
+
+
+def test_settings_collapse_restores(page: PingPage) -> None:
+    """再点一次必须完整还原，不能停留在收起态。"""
+    compact = page.summary_table.height()
+    page.toggle_settings()
+    _settle(page, 12)
+    expanded = page.summary_table.height()
+    page.toggle_settings()
+    _settle(page, 12)
+    assert page.settings_collapsed() is False
+    assert page.collapse_button.text() == "收起设置"
+    # 允许 2px 误差：QSS 的 min-height:560px 与含 1px 边框的 562 会有差值。
+    assert abs(page.summary_table.height() - compact) <= 2
+    assert expanded > compact

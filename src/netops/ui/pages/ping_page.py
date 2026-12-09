@@ -33,6 +33,8 @@ from PyQt6.QtWidgets import (
     QTableView,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 
 from netops.services import ping as ping_service
@@ -57,6 +59,11 @@ BATCH_REFRESH_MS = 100
 #: 目标表的最小高度（像素）。批量 Ping 的主要工作区就是这张表，
 #: 必须比上方设置卡片更高，否则一次只能看到寥寥几行。
 MIN_TABLE_HEIGHT = 560
+#: 收起设置后目标表的最小高度下限（视口太小时的保护值）。
+COLLAPSED_MIN_TABLE = 400
+#: 收起态下非表格的固定占用：工具页标题、设置卡标题行+按钮行+错误条、
+#: 结果卡标题行+筛选栏+底部统计行、卡片内边距与间距。按实际布局取整。
+PAGE_CHROME = 210
 SUMMARY_COLUMNS = [
     "状态",
     "目标",
@@ -301,11 +308,17 @@ class PingPage(ToolPage):
         card = result_card(
             "目标与探测设置", "每行一个目标；可用「IP 描述」格式保留设备名，# 开头为注释"
         )
+        # 主体装进独立容器，收起时只留标题行，目标表即可占满窗口。
+        self.settings_body = QWidget()
+        body = QVBoxLayout(self.settings_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
+
         self.targets_input = make_text_edit(
             "10.0.0.1 核心交换机\n10.0.0.2 汇聚交换机\n192.168.1.1\n# 支持从表格复制粘贴",
             rows=3,
         )
-        card.body.addWidget(self.targets_input)
+        body.addWidget(self.targets_input)
         import_row = QHBoxLayout()
         self.import_button = SecondaryButton("从 TXT/CSV 导入")
         self.import_button.clicked.connect(self._choose_import)
@@ -314,7 +327,7 @@ class PingPage(ToolPage):
         import_row.addWidget(self.import_button)
         import_row.addWidget(self.normalize_button)
         import_row.addStretch(1)
-        card.body.addLayout(import_row)
+        body.addLayout(import_row)
 
         settings = QHBoxLayout()
         self.rounds_spin = _make_spin(_ROUND_PRESETS)
@@ -346,8 +359,11 @@ class PingPage(ToolPage):
                 label_width=50,
             )
         )
-        card.body.addLayout(settings)
+        body.addLayout(settings)
+        card.body.addWidget(self.settings_body)
 
+        # 操作按钮行与错误条放在折叠主体之外：收起设置后仍要能
+        # 开始 / 停止 / 清空，并看到失败原因。
         actions = QHBoxLayout()
         self.start_button = PrimaryButton("开始批量 Ping")
         self.start_button.clicked.connect(self.start)
@@ -368,7 +384,68 @@ class PingPage(ToolPage):
         card.body.addLayout(actions)
         self.error = InlineError()
         card.body.addWidget(self.error)
+        self._add_collapse_toggle(card)
         self.add_card(card)
+
+    def _add_collapse_toggle(self, card) -> None:
+        """在设置卡片标题行最右侧放「收起设置 / 展开设置」。"""
+        head = card.body.itemAt(0)
+        if head is None or head.layout() is None:  # pragma: no cover - 防御
+            return
+        layout = head.layout()
+        self.collapse_button = SecondaryButton("收起设置")
+        self.collapse_button.setToolTip("收起后目标表占满窗口，便于一次查看上百个目标")
+        self.collapse_button.clicked.connect(self.toggle_settings)
+        layout.addWidget(self.collapse_button)
+
+    def toggle_settings(self) -> None:
+        """收起 / 展开设置卡片主体；按钮文字随之反转。
+
+        收起时同步把表格的 ``collapsed`` 动态属性置为 true，QSS 据此解除
+        560px 最小高度——它在展开态是「别被挤成三行」的下限，在收起态却变成
+        天花板，会让用户明明让出了空间却看不到更多行。
+        """
+        was_visible = self.settings_body.isVisible()
+        self.settings_body.setVisible(not was_visible)
+        self.collapse_button.setText("展开设置" if was_visible else "收起设置")
+        self.summary_table.setProperty("collapsed", "true" if was_visible else "false")
+        self._refresh_table_style()
+
+    def _refresh_table_style(self) -> None:
+        """收起 / 展开后重新求值表格的最小高度。
+
+        展开态用固定下限 ``MIN_TABLE_HEIGHT``，保证不被设置卡片挤成三行；
+        收起态改为「窗口视口 - 固定余量」，让表格吃掉设置卡片让出的空间。
+
+        余量是常量而不是现场量出来的：``QScrollArea`` 开着
+        ``setWidgetResizable(True)``，内容高度一变它就把内容整体压回视口，
+        此时去量 ``result_card.height()`` 拿到的是已被压缩的旧值，算出来的
+        最小高度反而偏小（实测把表格从 562 压到 508）。固定余量则稳定可预期。
+        """
+        table = self.summary_table
+        table.style().unpolish(table)
+        table.style().polish(table)
+        if self.settings_collapsed():
+            viewport = self.scroll.viewport().height()
+            table.setMinimumHeight(max(COLLAPSED_MIN_TABLE, viewport - PAGE_CHROME))
+        else:
+            table.setMinimumHeight(MIN_TABLE_HEIGHT)
+        table.updateGeometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 接口
+        """窗口尺寸变化时更新收起态的最小高度，保证表格始终铺满。"""
+        super().resizeEvent(event)
+        if self.settings_collapsed():
+            self._refresh_table_style()
+
+    def settings_collapsed(self) -> bool:
+        """设置区是否已收起。
+
+        用 ``isHidden()`` 而不是 ``isVisible()``：后者对尚未 show 的 widget
+        恒为 False（父窗口没显示时子控件也不算可见），会让状态查询在离屏
+        测试和窗口最小化时给出错误答案。
+        """
+        return self.settings_body.isHidden()
 
     def _build_result_card(self) -> None:
         card = result_card("目标状态", "单目标一行；选中行可复制 IP，支持按状态过滤和导出汇总")

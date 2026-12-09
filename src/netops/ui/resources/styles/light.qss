@@ -733,6 +733,11 @@ QTableView#PingTargetTable {
     selection-color: #0f172a;
 }
 
+/* 收起设置卡片后：解除最小高度，让目标表铺满整个窗口。 */
+QTableView#PingTargetTable[collapsed="true"] {
+    min-height: 120px;
+}
+
 QTableView#PingTargetTable::item {
     padding: 2px 8px;
 }
