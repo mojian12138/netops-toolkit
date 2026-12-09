@@ -6,12 +6,13 @@
 - 本模块：目标校验、限流、并发调度、增量统计、导出格式；
 - ``ui/pages/ping_page.py``：只负责录入、展示与信号转发。
 
-安全边界（写死在常量里）：批量目标 ≤ 256、并发 ≤ 16、连续探测间隔 ≥ 200ms。
+安全边界（写死在常量里）：批量目标 ≤ 1024、并发 ≤ 64（默认 32）、连续探测间隔 ≥ 200ms。
 ``on_sample`` 在工作者线程里被调用，回调必须线程安全——Qt 侧用信号转发到主线程。
 """
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import logging
 import re
@@ -19,7 +20,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -27,6 +28,7 @@ from netops.platform_.os_layer import (
     DEFAULT_PING_PACKET_SIZE,
     DEFAULT_PING_TIMEOUT_MS,
     MAX_PING_COUNT,
+    CommandCancelled,
     CommandError,
     PingResult,
     run_ping,
@@ -51,11 +53,12 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
-#: 单次批量探测的目标上限。
-MAX_TARGETS = 256
-#: 批量探测的默认 / 最大并发。
-DEFAULT_CONCURRENCY = 16
-MAX_CONCURRENCY = 16
+#: 单次批量目标上限。表格是虚拟视图；每目标只保留一个累积器，不为每次采样保存明细。
+MAX_TARGETS = 1024
+#: 固定线程池默认并发/硬上限；总活跃探测仍受 MAX_ACTIVE_PROBES 控制。
+DEFAULT_CONCURRENCY = 32
+MAX_CONCURRENCY = 64
+
 #: 连续探测的最小间隔（毫秒）——低于此值会明显加重设备负担。
 MIN_INTERVAL_MS = 200
 DEFAULT_INTERVAL_MS = 1000
@@ -349,6 +352,8 @@ def _classify_target(value: str) -> str:
 
 Runner = Callable[..., PingResult]
 SampleCallback = Callable[[PingSample], None]
+ProgressCallback = Callable[[int, int, int], None]
+SummaryCallback = Callable[[TargetSummary], None]
 
 
 class PingSession:
@@ -372,6 +377,8 @@ class PingSession:
         on_sample: SampleCallback | None = None,
         should_cancel: Callable[[], bool] | None = None,
         should_pause: Callable[[], bool] | None = None,
+        on_progress: ProgressCallback | None = None,
+        on_summary: SummaryCallback | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall_clock: Callable[[], datetime] = datetime.now,
@@ -401,6 +408,8 @@ class PingSession:
         self.max_duration_s = max_duration_s
         self._runner = runner
         self._on_sample = on_sample
+        self._on_progress = on_progress
+        self._on_summary = on_summary
         self._should_cancel = should_cancel or (lambda: False)
         self._should_pause = should_pause or (lambda: False)
         self._clock = clock
@@ -413,6 +422,10 @@ class PingSession:
         self._dropped = 0
         self._t0 = 0.0
         self._started_at = wall_clock()
+        self._executor: ThreadPoolExecutor | None = None
+        self._round_completed = 0
+        self._round_total = len(cleaned)
+        self._rounds_done = 0
 
     # -- 对外 ---------------------------------------------------------------
     def summaries(self) -> tuple[TargetSummary, ...]:
@@ -425,33 +438,51 @@ class PingSession:
             return None if accumulator is None else accumulator.summary()
 
     def run(self) -> PingReport:
-        """阻塞执行整个会话，返回最终报告（取消也会返回已采集的部分）。"""
+        """阻塞执行会话；后台线程调用，取消返回已采集的部分结果。"""
         self._t0 = self._clock()
         self._started_at = self._wall_clock()
         rounds_done = 0
         cancelled = False
-        while True:
-            if self._should_cancel():
-                cancelled = True
-                break
-            if self.rounds is not None and rounds_done >= self.rounds:
-                break
-            if self.max_duration_s is not None and self._elapsed() >= self.max_duration_s:
-                cancelled = True
-                break
-            if not self._wait_while_paused():
-                cancelled = True
-                break
-            self._probe_round(rounds_done + 1)
-            rounds_done += 1
-            if self.rounds is not None and rounds_done >= self.rounds:
-                break
-            if not self._sleep_interruptible(self.interval_ms / 1000):
-                cancelled = True
-                break
+        self._executor = ThreadPoolExecutor(
+            max_workers=min(self.concurrency, len(self.targets)),
+            thread_name_prefix="netops-ping",
+        )
+        try:
+            while True:
+                if self._should_cancel():
+                    cancelled = True
+                    break
+                if self.rounds is not None and rounds_done >= self.rounds:
+                    break
+                if self.max_duration_s is not None and self._elapsed() >= self.max_duration_s:
+                    cancelled = True
+                    break
+                if not self._wait_while_paused():
+                    cancelled = True
+                    break
+                self._round_completed = 0
+                self._round_total = len(self.targets)
+                self._probe_round(rounds_done + 1)
+                rounds_done += 1
+                self._rounds_done = rounds_done
+                if self._should_cancel():
+                    cancelled = True
+                    break
+                if self.rounds is not None and rounds_done >= self.rounds:
+                    break
+                if not self._sleep_interruptible(self.interval_ms / 1000):
+                    cancelled = True
+                    break
+        finally:
+            executor, self._executor = self._executor, None
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
         return self._build_report(rounds_done=rounds_done, cancelled=cancelled)
 
-    # -- 内部 ---------------------------------------------------------------
+    def snapshot_report(self, *, cancelled: bool = True) -> PingReport:
+        """线程安全地复制当前部分结果；停止后 UI 无需等待下一轮重新探测。"""
+        return self._build_report(rounds_done=self._rounds_done, cancelled=cancelled)
+
     def _build_report(self, *, rounds_done: int, cancelled: bool) -> PingReport:
         with self._lock:
             samples = tuple(self._samples)
@@ -473,24 +504,63 @@ class PingSession:
         return max(self._clock() - self._t0, 0.0)
 
     def _probe_round(self, seq: int) -> None:
-        workers = min(self.concurrency, len(self.targets))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="netops-ping") as pool:
-            futures = [pool.submit(self._probe_one, target, seq) for target in self.targets]
-            for future in futures:
-                future.result()
+        """固定池调度：最多保留 concurrency 个未收割任务，暂停时停止补充。"""
+        executor = self._executor
+        if executor is None:
+            return
+        iterator = iter(self.targets)
+        pending = set()
+        capacity = min(self.concurrency, len(self.targets))
+        exhausted = False
+        while pending or not exhausted:
+            if self._should_cancel():
+                break
+            while (
+                len(pending) < capacity
+                and not exhausted
+                and not self._should_cancel()
+                and not self._should_pause()
+            ):
+                try:
+                    target = next(iterator)
+                except StopIteration:
+                    exhausted = True
+                    break
+                pending.add(executor.submit(self._probe_one, target, seq))
+            if pending:
+                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+                continue
+            if self._should_cancel():
+                break
+            if not exhausted and self._should_pause() and not self._wait_while_paused():
+                break
+        # 停止后不再提交未开始目标；正在运行的系统 ping 由 should_cancel 终止。
 
     def _probe_one(self, target: str, seq: int) -> None:
         if self._should_cancel():
             return
         process_timeout = max(3.0, self.timeout_ms / 1000 * 3)
+        kwargs: dict[str, object] = {
+            "count": 1,
+            "timeout_ms": self.timeout_ms,
+            "packet_size": self.packet_size,
+            "process_timeout_s": process_timeout,
+        }
         try:
-            result = self._runner(
-                target,
-                count=1,
-                timeout_ms=self.timeout_ms,
-                packet_size=self.packet_size,
-                process_timeout_s=process_timeout,
+            parameters = inspect.signature(self._runner).parameters
+            supports_cancel = "should_cancel" in parameters or any(
+                item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
             )
+        except (TypeError, ValueError):
+            supports_cancel = False
+        if supports_cancel:
+            kwargs["should_cancel"] = self._should_cancel
+        try:
+            result = self._runner(target, **kwargs)
+        except CommandCancelled:
+            return
         except CommandError as exc:
             self._record(self._failed(target, seq, str(exc)))
             return
@@ -540,7 +610,22 @@ class PingSession:
             if len(self._samples) == self._samples.maxlen:
                 self._dropped += 1
             self._samples.append(sample)
-            self._stats[sample.target].add(sample)
+            accumulator = self._stats[sample.target]
+            accumulator.add(sample)
+            summary = accumulator.summary()
+            self._round_completed += 1
+            completed = self._round_completed
+            total = self._round_total
+        if self._on_summary is not None:
+            try:
+                self._on_summary(summary)
+            except Exception:  # noqa: BLE001 - UI 回调失败不影响探测
+                _log.debug("on_summary 回调异常", exc_info=True)
+        if self._on_progress is not None:
+            try:
+                self._on_progress(completed, total, len(self.targets) - completed)
+            except Exception:  # noqa: BLE001 - UI 回调失败不影响探测
+                _log.debug("on_progress 回调异常", exc_info=True)
         if self._on_sample is not None:
             try:
                 self._on_sample(sample)

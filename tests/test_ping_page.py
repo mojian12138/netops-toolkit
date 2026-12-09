@@ -80,10 +80,13 @@ def _run(page: PingPage, targets: str, *, rounds: int = 2, runner=None) -> None:
 def test_initial_state(page: PingPage) -> None:
     assert page.state() == "idle"
     assert page.start_button.isEnabled()
+    assert page.summary_model.rowCount() == 0
+    assert page.export_csv_button.isEnabled() is False
     assert not page.pause_button.isEnabled()
     assert not page.stop_button.isEnabled()
     assert not page.export_csv_button.isEnabled()
     assert page.status_text() == "等待开始"
+    assert page.detail_table.isHidden(), "逐条明细默认关闭，避免大批量时逐样本写表"
 
 
 def test_invalid_targets_show_error_and_do_not_start(page: PingPage) -> None:
@@ -105,19 +108,12 @@ def test_single_target_fills_summary_and_detail(page: PingPage) -> None:
     assert page.state() == "finished"
     rows = page.summary_rows()
     assert len(rows) == 1
-    assert rows[0][0] == "127.0.0.1"
-    assert rows[0][1:4] == ["2", "2", "0%"]
-    assert rows[0][7] == "正常"
-
-    details = page.detail_rows()
-    assert len(details) == 2
-    assert details[0][1] == "127.0.0.1"
-    assert details[0][3] == "成功"
-    assert details[0][4] == "1.500"
-    assert details[0][5] == "64"
-    assert page.chart.point_count("127.0.0.1") == 2
+    assert rows[0][0] == "在线"
+    assert rows[0][1] == "127.0.0.1"
+    assert rows[0][2:7] == ["1.500", "1.500", "1.500", "1.500", "0.0%"]
+    assert rows[0][7:9] == ["2 / 2", "0"]
+    assert page.detail_rows() == []
     assert page.export_csv_button.isEnabled()
-    assert page.export_md_button.isEnabled()
 
 
 def test_batch_targets_all_appear(page: PingPage) -> None:
@@ -125,32 +121,33 @@ def test_batch_targets_all_appear(page: PingPage) -> None:
     _run(page, "192.168.1.1, 192.168.1.2\n10.0.0.1", rounds=1, runner=runner)
 
     assert sorted(runner.calls) == ["10.0.0.1", "192.168.1.1", "192.168.1.2"]
-    assert [row[0] for row in page.summary_rows()] == ["192.168.1.1", "192.168.1.2", "10.0.0.1"]
-    assert page.chart.series_names() == ["192.168.1.1", "192.168.1.2", "10.0.0.1"]
+    assert [row[1] for row in page.summary_rows()] == ["192.168.1.1", "192.168.1.2", "10.0.0.1"]
+    assert [row[0] for row in page.summary_rows()] == ["在线"] * 3
 
 
 def test_timeout_marks_row_and_loss(page: PingPage) -> None:
     _run(page, "10.0.0.1", rounds=2, runner=FakeRunner({"10.0.0.1": _timeout("10.0.0.1")}))
 
     row = page.summary_rows()[0]
-    assert row[1:4] == ["2", "0", "100%"]
-    assert row[7] == "连续失败 2 次"
-    assert page.detail_rows()[0][3] == "超时"
-    assert page.detail_rows()[0][4] == "—"
+    assert row[0] == "超时"
+    assert row[1] == "10.0.0.1"
+    assert row[6] == "100.0%"
+    assert row[7:9] == ["0 / 2", "2"]
+    assert page.detail_rows() == []
 
 
 def test_runner_error_is_reported(page: PingPage) -> None:
     _run(page, "10.0.0.9", rounds=1, runner=FakeRunner({"10.0.0.9": CommandError("命令执行超时")}))
 
     row = page.summary_rows()[0]
-    assert row[7] == "错误"
-    assert page.detail_rows()[0][3] == "错误"
-    assert "命令执行超时" in page.detail_table.item(0, 0).toolTip()
+    assert row[0] == "错误"
+    assert row[1] == "10.0.0.9"
+    assert page.detail_rows() == []
 
 
 def test_status_line_reports_totals(page: PingPage) -> None:
     _run(page, "1.1.1.1", rounds=2)
-    assert "发送 2 / 接收 2 / 丢包 0.0%" in page.status_text()
+    assert page.status_text().startswith("探测结束：2 轮，发送 2 / 接收 2 / 丢包 0.0%")
 
 
 def test_pause_and_resume_toggle_state(page: PingPage) -> None:
@@ -190,7 +187,6 @@ def test_clear_results_resets_tables(page: PingPage) -> None:
     page.clear_results()
     assert page.summary_rows() == []
     assert page.detail_rows() == []
-    assert page.chart.series_names() == []
     assert page.report() is None
     assert not page.export_csv_button.isEnabled()
 
@@ -198,13 +194,24 @@ def test_clear_results_resets_tables(page: PingPage) -> None:
 def test_export_csv_contains_timestamp_rtt_ttl(page: PingPage, tmp_path) -> None:
     _run(page, "1.1.1.1", rounds=2)
     target = tmp_path / "ping.csv"
-    assert page.export_csv(target) == 2
+    assert page.export_csv(target) == 1
 
     with target.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["time", "target", "seq", "status", "rtt_ms", "ttl", "from"]
-    assert rows[1][1:6] == ["1.1.1.1", "1", "成功", "1.500", "64"]
-    assert rows[1][0][:4].isdigit()
+    assert rows[0] == [
+        "状态",
+        "目标",
+        "最近 RTT (ms)",
+        "平均 RTT (ms)",
+        "最小 (ms)",
+        "最大 (ms)",
+        "丢包率",
+        "成功 / 失败",
+        "连续失败",
+        "备注",
+    ]
+    assert rows[1][0:3] == ["在线", "1.1.1.1", "1.500"]
+    assert rows[1][7] == "2 / 2"
     assert target.read_bytes()[:3] == b"\xef\xbb\xbf"
 
 
@@ -225,13 +232,73 @@ def test_export_without_report_is_noop(page: PingPage, tmp_path) -> None:
     assert not (tmp_path / "a.md").exists()
 
 
-def test_chart_handles_timeouts_and_clear(page: PingPage) -> None:
-    chart = page.chart
-    chart.add_sample("a", 0.0, 10.0)
-    chart.add_sample("a", 1.0, None)
-    chart.add_sample("b", 1.0, 20.0)
-    assert chart.point_count("a") == 2
-    assert chart.max_rtt() == 20.0
-    chart.clear()
-    assert chart.series_names() == []
-    assert chart.max_rtt() is None
+def test_main_view_has_no_trend_chart(page: PingPage) -> None:
+    """主视图把空间留给批量目标表，不创建折线图。"""
+    from netops.ui.widgets.trend import RttTrendChart
+
+    assert not page.findChildren(RttTrendChart)
+    assert page.summary_table.model().rowCount() == 0
+
+
+def test_target_line_parser_keeps_legacy_lists_and_device_descriptions(page: PingPage) -> None:
+    from netops.ui.pages.ping_page import _parse_target_lines
+
+    assert _parse_target_lines("192.168.1.1, 192.168.1.2\n10.0.0.1", limit=10) == (
+        ("192.168.1.1", ""),
+        ("192.168.1.2", ""),
+        ("10.0.0.1", ""),
+    )
+    assert _parse_target_lines("10.0.0.1 核心交换机", limit=10) == (("10.0.0.1", "核心交换机"),)
+
+
+def test_import_targets_from_text_file(page: PingPage, tmp_path) -> None:
+    target_file = tmp_path / "targets.txt"
+    target_file.write_text("10.0.0.1 CORE\n10.0.0.2 AGG\n# ignored\n", encoding="utf-8")
+    assert page.import_targets(target_file) == 2
+    assert page.targets_input.toPlainText().splitlines() == ["10.0.0.1", "10.0.0.2"]
+    page.runner_factory = FakeRunner()
+    assert page.start()
+    page.stop()
+    page.run_blocking()
+    assert [row[9] for row in page.summary_rows()] == ["CORE", "AGG"]
+
+
+def test_copy_selected_targets_and_filter(page: PingPage) -> None:
+    _run(
+        page, "10.0.0.1\n10.0.0.2", rounds=1, runner=FakeRunner({"10.0.0.2": _timeout("10.0.0.2")})
+    )
+    page.filter_combo.setCurrentIndex(1)
+    assert page.summary_table.isRowHidden(0) is False
+    assert page.summary_table.isRowHidden(1) is True
+    page.summary_table.selectRow(0)
+    assert page.copy_selected_targets() == "10.0.0.1"
+
+
+def test_import_and_normalize_preserve_device_remarks(page: PingPage, tmp_path) -> None:
+    source = tmp_path / "devices.csv"
+    source.write_text("10.0.0.1,CORE-SW\n10.0.0.2,ACCESS-SW\n", encoding="utf-8")
+    assert page.import_targets(source) == 2
+    assert page.targets_input.toPlainText().splitlines() == ["10.0.0.1", "10.0.0.2"]
+    assert page.normalize_targets() == 2
+    page.runner_factory = FakeRunner()
+    assert page.start()
+    page.stop()
+    page.run_blocking()
+    rows = page.summary_rows()
+    assert [row[9] for row in rows] == ["CORE-SW", "ACCESS-SW"]
+
+
+def test_large_batch_keeps_table_virtualized_and_chart_free(page: PingPage) -> None:
+    from netops.ui.widgets.trend import RttTrendChart
+
+    targets = "\n".join(f"10.20.{i // 254}.{i % 254 + 1}" for i in range(200))
+    page.runner_factory = FakeRunner()
+    page.set_targets(targets)
+    page.set_rounds(1)
+    page.interval_spin.setValue(200)
+    assert page.start()
+    page.run_blocking()
+    assert page.summary_model.rowCount() == 200
+    assert len(page.summary_rows()) == 200
+    assert page.detail_rows() == []
+    assert page.findChildren(RttTrendChart) == []

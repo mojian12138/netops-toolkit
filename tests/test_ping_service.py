@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from netops.platform_.os_layer import CommandError, PingReply, PingResult
+from netops.platform_.os_layer import CommandCancelled, CommandError, PingReply, PingResult
 from netops.services import ping as ping_service
 from netops.services.ping import (
     MAX_TARGETS,
@@ -417,9 +417,34 @@ def test_interval_never_below_safety_minimum() -> None:
         PingSession(["1.1.1.1"], interval_ms=ping_service.MIN_INTERVAL_MS - 1)
 
 
-def test_concurrency_never_exceeds_safety_cap() -> None:
-    assert ping_service.MAX_CONCURRENCY <= 16
-    assert ping_service.MAX_TARGETS <= 256
+def test_concurrency_has_explicit_hard_limit() -> None:
+    assert ping_service.DEFAULT_CONCURRENCY == 32
+    assert ping_service.MAX_CONCURRENCY == 64
+    assert ping_service.MAX_TARGETS == 1024
+    with pytest.raises(PingError, match="并发数"):
+        PingSession(["10.0.0.1"], concurrency=ping_service.MAX_CONCURRENCY + 1)
+
+
+def test_active_workers_never_exceed_configured_concurrency() -> None:
+    import threading
+    import time
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def runner(target: str, **_kwargs) -> PingResult:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.01)
+        with lock:
+            active -= 1
+        return _ok(target)
+
+    PingSession([f"10.0.0.{i}" for i in range(1, 21)], rounds=1, concurrency=4, runner=runner).run()
+    assert peak <= 4
 
 
 # -- 报告与导出 ----------------------------------------------------------------
@@ -484,3 +509,36 @@ def test_sample_buffer_drops_oldest_beyond_capacity(monkeypatch) -> None:
 def test_report_summary_for_unknown_target_is_none() -> None:
     report = _sample_report()
     assert report.summary_for("192.0.2.1") is None
+
+
+def test_runner_receives_cancel_callback_when_supported() -> None:
+    import threading
+    import time
+
+    started = threading.Event()
+    cancelled_seen = threading.Event()
+
+    def cancellable_runner(target: str, *, should_cancel, **_kwargs) -> PingResult:
+        started.set()
+        while not should_cancel():
+            time.sleep(0.01)
+        cancelled_seen.set()
+        raise CommandCancelled("stopped")
+
+    stop = threading.Event()
+    session = PingSession(
+        ["10.0.0.1", "10.0.0.2"],
+        rounds=1,
+        concurrency=1,
+        runner=cancellable_runner,
+        should_cancel=stop.is_set,
+    )
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(session.run)
+        assert started.wait(1)
+        stop.set()
+        report = future.result(timeout=2)
+    assert cancelled_seen.is_set()
+    assert report.cancelled

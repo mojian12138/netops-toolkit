@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from netops.platform_.os_layer import (
     _normalize_mac,
     _ping_argv,
@@ -41,6 +43,38 @@ _ARP_MACOS = """? (192.168.1.1) at 0:11:22:33:44:55 on en0 ifscope [ethernet]
 ? (192.168.1.20) at a4:5e:60:12:34:56 on en0 ifscope [ethernet]
 ? (192.168.1.99) at (incomplete) on en0 ifscope [ethernet]
 """
+
+
+def test_cancellable_command_terminates_promptly() -> None:
+    """模拟无响应 Ping 子进程：取消后应在轮询窗口内返回，不等系统超时。"""
+    import sys
+    import threading
+    import time
+
+    from netops.platform_.os_layer import CommandCancelled, _run_cancellable
+
+    cancelled = threading.Event()
+    timer = threading.Timer(0.15, cancelled.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(CommandCancelled):
+            _run_cancellable(
+                [sys.executable, "-c", "import time; time.sleep(20)"],
+                30.0,
+                should_cancel=cancelled.is_set,
+            )
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 2.0
+
+
+def test_ping_argv_uses_millisecond_timeout_without_ttl_override(monkeypatch) -> None:
+    import netops.platform_.os_layer as module
+
+    monkeypatch.setattr(module, "is_windows", lambda: False)
+    argv = module._ping_argv("10.0.0.1", 1, 250, 56)
+    assert argv == [module.PING_BIN, "-c", "1", "-W", "250", "-s", "56", "10.0.0.1"]
 
 
 def test_parse_ping_success() -> None:

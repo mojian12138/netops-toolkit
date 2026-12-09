@@ -56,6 +56,7 @@ __all__ = [
     "DEFAULT_TRACEROUTE_PROBE",
     "DEFAULT_TRACEROUTE_TCP_PORT",
     "CommandError",
+    "CommandCancelled",
     "PingReply",
     "PingResult",
     "TracerouteHop",
@@ -128,6 +129,10 @@ class CommandError(RuntimeError):
         self.output = output
 
 
+class CommandCancelled(CommandError):
+    """系统命令因用户停止而终止，不应被记为目标失败。"""
+
+
 @dataclass(frozen=True, slots=True)
 class PingReply:
     seq: int
@@ -176,6 +181,64 @@ class ArpEntry:
     mac: str
     interface: str = ""
     flags: str = ""
+
+
+def _run_cancellable(
+    argv: list[str], timeout_s: float, *, should_cancel: Callable[[], bool]
+) -> tuple[int, str]:
+    """执行可取消的系统命令，适用于需要及时响应停止的批量 Ping。
+
+    ``subprocess.run(timeout=...)`` 只能超时后才收回控制权，用户点击停止时
+    最坏还要等满单次 ping timeout。这里用 Popen 每 50ms 检查一次取消标志，
+    取消后先 terminate、短暂等待，最后 kill 兜底。
+    """
+    try:
+        process = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except FileNotFoundError as exc:
+        raise CommandError(f"系统命令不存在：{argv[0]}") from exc
+
+    deadline = time.monotonic() + timeout_s
+    cancelled = False
+    output = ""
+    try:
+        while True:
+            if should_cancel():
+                cancelled = True
+                process.terminate()
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.terminate()
+                try:
+                    output, _ = process.communicate(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output, _ = process.communicate()
+                raise CommandError(
+                    f"命令执行超时（{timeout_s:.1f}s）：{' '.join(argv)}", output=output
+                )
+            try:
+                output, _ = process.communicate(timeout=min(0.05, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    if cancelled:
+        raise CommandCancelled("Ping 已取消")
+    return int(process.returncode or 0), output
 
 
 def _run(argv: list[str], timeout_s: float) -> tuple[int, str]:
@@ -236,9 +299,8 @@ def _ping_argv(
         if packet_size is not None:
             argv += ["-l", str(packet_size)]
         return [*argv, target]
-    # macOS / Linux：-W 是毫秒级等待，-t 是总超时（秒）
-    timeout_s = max(int(timeout_ms / 1000), 1)
-    argv = [PING_BIN, "-c", str(count), "-W", str(timeout_ms), "-t", str(timeout_s)]
+    # macOS / Linux：-W 为毫秒级等待，-t 是 TTL（限制路由跳数），不是总超时。
+    argv = [PING_BIN, "-c", str(count), "-W", str(timeout_ms)]
     if packet_size is not None:
         argv += ["-s", str(packet_size)]
     return [*argv, target]
@@ -319,6 +381,7 @@ def run_ping(
     timeout_ms: int = DEFAULT_PING_TIMEOUT_MS,
     packet_size: int | None = DEFAULT_PING_PACKET_SIZE,
     process_timeout_s: float = 10.0,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> PingResult:
     """执行一次 ping。count > 1 时为连续探测，阻塞直到结束，调用方需放线程池。"""
     if not target.strip():
@@ -328,7 +391,10 @@ def run_ping(
     if not 100 <= timeout_ms <= 10_000:
         raise CommandError("单次等待时间必须在 100-10000 ms 之间")
     argv = _ping_argv(target.strip(), count, timeout_ms, packet_size)
-    _, output = _run(argv, process_timeout_s)
+    if should_cancel is None:
+        _, output = _run(argv, process_timeout_s)
+    else:
+        _, output = _run_cancellable(argv, process_timeout_s, should_cancel=should_cancel)
     return parse_ping_output(target.strip(), output)
 
 

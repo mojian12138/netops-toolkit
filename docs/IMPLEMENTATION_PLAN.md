@@ -1,7 +1,7 @@
 # 具体功能开发计划（P2 工具箱 / P3 H3C 专属）
 
 > 本文件是**唯一进度台账**。每完成一个步骤，必须回写：状态、验证命令与结果、遗留问题、下一步。
-> 最后更新：2026-12-03 · 当前阶段：**阶段 L4（单文件打包）完成，dist/netops 30MB + dist/netmon 12MB 均可独立运行；下一步 P4 收尾**
+> 最后更新：2026-12-09 · 当前阶段：**批量 Ping 全面重构完成（表格主视图 / 100ms 批量刷新 / 停止 0.09s / 目标 1024）**
 
 ---
 
@@ -253,6 +253,20 @@ src/netops/
 ---
 
 ## 5. 进度日志
+
+### 2026-12-09 · 批量 Ping 全面重构（性能 / 停止响应 / 界面）
+
+- 变更：`services/ping.py`（固定线程池 + 可取消 runner 契约 + 摘要/进度回调 + 上限提升）、`platform_/os_layer.py`（`CommandCancelled` + `_run_cancellable` 可取消子进程 + 修正 macOS ping argv）、`ui/pages/ping_page.py`（整体重写为目标表格主视图）、对应三个测试文件补 20+ 项
+- 卡顿根因与修复：
+  1. 每收到一个样本就插入明细行 + 重建整张汇总表 + 刷新图表 → 改为 `QAbstractTableModel` 只更新变更行，主循环由 100ms 定时器批量 drain 事件队列，一次刷新最多重绘一屏
+  2. 每轮为全部目标新建 `ThreadPoolExecutor` 并一次性提交所有 Future → 改为会话级固定池，最多保留 `concurrency` 个未收割任务，暂停时停止补充新目标、取消时立即停止提交
+- 停止响应：`run_ping` 新增 `should_cancel` 参数，`_run_cancellable` 用 `Popen` 每 50ms 轮询取消标志并 `terminate/kill`；**实测 5s 超时目标点击停止后 0.09s 收尾**（改前需等满单次超时）。注入的第三方 runner 通过签名探测自动获得取消回调（`tests/test_ping_service.py` 有专项）
+- 界面（参考 NirSoft PingInfoView 的工作流）：主视图改为单目标一行 10 列状态表（状态/目标/最近/平均/最小/最大 RTT/丢包率/成功失败/连续失败/备注），**移除主界面折线图**；新增 TXT/CSV 导入（保留「IP 描述」备注到独立列，不再把设备别名误判为新目标）、状态筛选、表头排序、选中复制、汇总 CSV 导出（进行中也可导出快照）；逐条采样明细改为可选项，默认关闭
+- 上限：目标 256→1024、并发默认 16→32 / 上限 64（固定池本身即为活跃子进程上限，并新增 `test_active_workers_never_exceed_configured_concurrency` 实测峰值）
+- 顺手修正：macOS ping 误用 `-t <秒>` 当总超时（`-t` 实为 TTL/跳数限制），已改为仅 `-W <ms>`，避免跨网段目标被提前掐断；`import_targets` 文件读取失败现在给出用户可见错误而非抛进 Qt slot
+- 验证：`ruff check` ✅ / `ruff format --check` ✅ / `pytest -q` **868 passed** ✅（含新增取消子进程、导入备注、900 目标大批量、runner 协作取消等回归）；端到端实测 900 目标一轮 3.04s 且 900 行齐、明细默认 0 行、无图表 widget；真机 `/sbin/ping` 探测 192.0.2.1 中点停止 0.09s 退出且 `cancelled=True`；离屏截图人工核对排版
+- 遗留：明细队列为 5000 条环形缓冲（超出计数不展示）；排序为点击表头触发，数据更新不会自动重排；`export_markdown` 依赖完整报告（进行中不可用）
+- 下一步：如需「异常目标自动置顶」可加 `QSortFilterProxyModel`；或回到 P4 报表/Windows 适配
 
 ### 2026-12-03 · 阶段 L4 完成（PyInstaller 单文件打包）
 
