@@ -54,6 +54,9 @@ _ROUND_PRESETS = [1, 5, 10, 30, 100]
 _TIMEOUT_PRESETS = [100, 250, 500, 1000, 2000, 5000, 10000]
 _INTERVAL_PRESETS = [200, 500, 1000, 2000, 5000, 10000]
 BATCH_REFRESH_MS = 100
+#: 目标表的最小高度（像素）。批量 Ping 的主要工作区就是这张表，
+#: 必须比上方设置卡片更高，否则一次只能看到寥寥几行。
+MIN_TABLE_HEIGHT = 560
 SUMMARY_COLUMNS = [
     "状态",
     "目标",
@@ -300,7 +303,7 @@ class PingPage(ToolPage):
         )
         self.targets_input = make_text_edit(
             "10.0.0.1 核心交换机\n10.0.0.2 汇聚交换机\n192.168.1.1\n# 支持从表格复制粘贴",
-            rows=5,
+            rows=3,
         )
         card.body.addWidget(self.targets_input)
         import_row = QHBoxLayout()
@@ -392,13 +395,17 @@ class PingPage(ToolPage):
 
         self.summary_model = PingTableModel(self)
         self.summary_table = QTableView()
-        self.summary_table.setObjectName("ResultTable")
+        self.summary_table.setObjectName("PingTargetTable")
         self.summary_table.setModel(self.summary_model)
         self.summary_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.summary_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.summary_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.summary_table.setSortingEnabled(True)
         self.summary_table.setAlternatingRowColors(True)
+        # 批量场景下一次要看几十上百个目标：行高压到 24px，并给表格一个
+        # 足以铺满常规窗口的最小高度，避免被上方设置卡片挤成两三行。
+        self.summary_table.verticalHeader().setDefaultSectionSize(24)
+        self.summary_table.setMinimumHeight(MIN_TABLE_HEIGHT)
         self.summary_table.verticalHeader().setVisible(False)
         header = self.summary_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)

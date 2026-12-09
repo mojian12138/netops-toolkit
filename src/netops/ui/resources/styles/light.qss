@@ -717,6 +717,36 @@ QTableView#ResultTable QHeaderView::section {
     padding: 6px 8px;
 }
 
+/* 批量 Ping 的目标主表：与 ResultTable 同款外观，但铺满窗口高度、行距更紧——
+   一次要盯几十上百个目标，不能被上方设置卡片挤成寥寥几行。
+   独立对象名是为了不改动其他页面的 ResultTable 布局。 */
+QTableView#PingTargetTable {
+    background-color: #ffffff;
+    alternate-background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    color: #0f172a;
+    font-size: 12px;
+    gridline-color: #eef2f7;
+    min-height: 560px;
+    selection-background-color: #ccfbf1;
+    selection-color: #0f172a;
+}
+
+QTableView#PingTargetTable::item {
+    padding: 2px 8px;
+}
+
+QTableView#PingTargetTable QHeaderView::section {
+    background-color: #f8fafc;
+    border: none;
+    border-bottom: 1px solid #e2e8f0;
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 8px;
+}
+
 /* 列表控件（如监控目标的依赖候选）：与输入框同一套浅色外观。 */
 QListWidget#ToolInput {
     background-color: #ffffff;
